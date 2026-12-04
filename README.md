@@ -1,6 +1,8 @@
-# KiCad Component Importer — Import Symbols, Footprints and 3D Models
+# Component Importer for KiCad
 
-Import downloaded electronic component ZIP files into organized KiCad symbol and footprint libraries.
+**Download a KiCad component ZIP to your Downloads folder and the importer automatically adds it to your KiCad library.** Enable automatic importing once in [Quick start](#quick-start), then leave the app running to watch for new downloads.
+
+The app registers the library in KiCad, assigns the downloaded footprint to the symbol, and links the 3D model to the footprint when those files are included. In KiCad, search for the part number in **Add Symbol** to place the component.
 
 [![Latest Release](https://img.shields.io/github/v/release/robertxdx/component-importer-for-kicad)](https://github.com/robertxdx/component-importer-for-kicad/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -15,16 +17,6 @@ Import downloaded electronic component ZIP files into organized KiCad symbol and
     width="950"
   >
 </p>
-
-**Component Importer for KiCad** is an open-source desktop application that turns downloaded component ZIP files into clean, registered KiCad libraries.
-
-It imports KiCad symbols, footprints, 3D models and datasheets into either:
-
-- A library belonging to the current KiCad project
-- A global KiCad library available from every project
-- Both destinations at the same time
-
-The application is useful when downloading components from CAD-library services such as SnapMagic/SnapEDA, ComponentSearchEngine/SamacSys or Ultra Librarian.
 
 [Download for Windows](https://github.com/robertxdx/component-importer-for-kicad/releases/latest/download/KiCadComponentImporter_Setup.exe) ·
 [Download for Linux](https://github.com/robertxdx/component-importer-for-kicad/releases/latest/download/KiCadComponentImporter-linux-x86_64.tar.gz) ·
@@ -43,9 +35,7 @@ A downloaded component package can contain several separate files:
 
 Importing these files manually means deciding where each file belongs, merging symbols, registering libraries, assigning footprints and correcting 3D-model paths.
 
-Component Importer automates that process.
-
-Select a ZIP file and the application will:
+When a new component ZIP finishes downloading in the watched folder, the importer will do the following.
 
 1. Inspect the archive and identify supported KiCad assets.
 2. Merge symbols into the selected symbol library.
@@ -86,7 +76,9 @@ The external library folder contains the actual component files. The KiCad globa
 
 ## Features
 
-- Import KiCad component ZIP files
+- Watch your Downloads folder and automatically import new KiCad component ZIP files
+- Continue running from the system tray
+- Start automatically when the user signs in
 - Merge symbols into an existing `.kicad_sym` library
 - Import one or multiple `.kicad_mod` footprints
 - Import STEP, STP, WRL and STL 3D models
@@ -98,11 +90,7 @@ The external library folder contains the actual component files. The KiCad globa
 - Repair 3D-model paths inside footprints
 - Apply optional KiCad-style symbol formatting
 - Detect and skip components already in a library
-- Watch the Downloads folder for new ZIP files
-- Automatically import completed downloads
 - Search multiple electronic component providers
-- Start automatically when the user signs in
-- Continue running from the system tray
 - Create backups before modifying library files
 - Validate symbols, footprints, models and library registration
 - Support Windows, Ubuntu-based Linux distributions and Arch Linux
@@ -193,13 +181,15 @@ Create or open the KiCad project once so its folder and `.kicad_pro` file exist.
 
 Close KiCad before configuring a new library for the first time. KiCad may keep symbol and footprint library tables loaded while its editors are open.
 
-### 2. Configure the importer
+### 2. Enable automatic importing
 
-Open the **Configuration** tab and select:
+Open the **Configuration** tab and set these fields.
 
 - **KiCad project root** — the folder containing the `.kicad_pro` file
 - **Downloads/watch folder** — where component ZIP files are downloaded
 - **Library name** — the project symbol and footprint library name
+
+Check **Automatically import new ZIP files from watched folder**, then click **Save Configuration**.
 
 To also create or reuse a global library, enable the global-library option and configure:
 
@@ -209,21 +199,11 @@ To also create or reuse a global library, enable the global-library option and c
 
 The KiCad global configuration folder is detected automatically when possible.
 
-### 3. Choose symbol formatting
+### 3. Download a component and place it in KiCad
 
-Open the **Symbol Style** tab to enable or disable formatting and select the desired appearance.
+With the importer running, download a KiCad-format component ZIP from a provider such as SnapMagic/SnapEDA, ComponentSearchEngine/SamacSys, or Ultra Librarian. Save it directly to the watched folder. The app waits for the download to finish, imports the component, and shows a confirmation.
 
-### 4. Import a component
-
-Open the **Import ZIP** tab, choose a component archive and click **Import ZIP**.
-
-The application imports and validates the component, then displays a confirmation.
-
-### 5. Reopen KiCad
-
-After creating a project or global library for the first time, reopen KiCad so it reloads the updated library tables.
-
-Future components added to the same registered library normally do not require restarting KiCad.
+After the first import, open KiCad to load the newly registered library. In the schematic editor, open **Add Symbol** and search for the component by part number. Future imports into the same library normally work without restarting KiCad.
 
 ## Command line usage
 
@@ -254,17 +234,9 @@ searching works and the available CLI flags.
 
 ## Automatic Downloads-folder importing
 
-The importer can watch a selected Downloads folder while running.
+Minimize the app to keep watching in the background when a system tray is available. Enable **Start automatically on login** in **Configuration** to launch the watcher when you sign in.
 
-When a new ZIP appears, it waits for the file to finish downloading and then:
-
-1. Determines the component name.
-2. Imports it into the configured destination or destinations.
-3. Formats the symbol if enabled.
-4. Validates the imported files.
-5. Displays a completion notification.
-
-The application can stay minimized in the system tray and optionally start when the user signs in.
+For ZIPs already in the folder when watching starts, open the **Import ZIP** tab, select the archive, and click **Import ZIP**.
 
 ## Component search
 
@@ -279,7 +251,7 @@ The Search tab creates component-search links for:
 
 Search by manufacturer part number or keyword, then open one or more provider results in the default browser.
 
-The application does not download provider files automatically. Download the desired KiCad ZIP from the provider and import it through the Import ZIP tab or watched folder.
+Save the provider's KiCad ZIP to the watched folder to import it automatically.
 
 ## Safety and backups
 
