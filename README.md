@@ -318,7 +318,7 @@ Release files are written beneath `release_builds/<timestamp>/`.
 - [Discord community](https://discord.gg/hnFYPJp6CK)
 - [Report an issue](https://github.com/robertxdx/component-importer-for-kicad/issues)
 
-If the application saves time in your KiCad workflow, you can [support the project](https://buy.stripe.com/cNieVeg1c7xbalm0CEdnW00).
+If the application saves time in your KiCad workflow, you can [support the project](https://buymeacoffee.com/rtrtechlabs).
 
 ## Project status
 
