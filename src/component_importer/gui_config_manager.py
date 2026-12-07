@@ -10,6 +10,8 @@ from dataclasses import fields
 # Import field for dynamic default values
 from dataclasses import field
 
+from functools import cached_property
+
 # Import Path for filesystem paths
 from pathlib import Path
 
@@ -49,6 +51,16 @@ CONFIG_FILE = gui_config_file_path()
 
 # Built-in ZIP stability delay used by the auto importer
 RECOMMENDED_STABLE_ZIP_DELAY_SECONDS = 4
+
+KICAD_CONFIG_NOT_DETECTED = (
+    "No KiCad global library tables were found. Open KiCad's Symbol and "
+    "Footprint Editors to set up the global tables, then retry the import. "
+    "You can also browse for the KiCad config folder in Configuration."
+)
+KICAD_CONFIG_CONFIRMATION_REQUIRED = (
+    "Choose Keep Folder or Auto-detect in Configuration before importing "
+    "into a global library."
+)
 
 
 # Normalize user-entered text values from config files and fields
@@ -90,10 +102,8 @@ class GuiConfig:
     # Symbol/footprint library name used only for the global destination
     global_library_name: str = ""
 
-    # Versioned KiCad user config folder containing global library tables
-    kicad_config_dir: str = field(
-        default_factory=lambda: str(default_kicad_config_dir() or "")
-    )
+    # Saved folder for the KiCad global tables. Blank uses automatic detection.
+    kicad_config_dir: str = ""
 
     # Create backups before overwriting files
     create_backups: bool = True
@@ -128,6 +138,9 @@ class GuiConfig:
     # Emit theme-adaptive (unset) stroke and background fill instead of colors
     symbol_use_default_colors: bool = True
 
+    # Older releases saved paths without recording whether they were selected manually.
+    kicad_config_dir_needs_confirmation: bool = False
+
     # Keep one user-facing library name for both symbol and footprint libraries
     def __post_init__(self) -> None:
         shared_library_name = (
@@ -145,6 +158,9 @@ class GuiConfig:
         self.import_to_global_library = bool(self.import_to_global_library)
         self.global_library_root = clean_config_text(self.global_library_root)
         self.kicad_config_dir = clean_config_text(self.kicad_config_dir)
+        self.kicad_config_dir_needs_confirmation = bool(
+            self.kicad_config_dir and self.kicad_config_dir_needs_confirmation
+        )
         self.global_library_name = make_library_nickname(
             clean_config_text(self.global_library_name) or shared_library_name
         )
@@ -188,6 +204,10 @@ class GuiConfig:
         else:
             self.symbol_fill_mode = "color"
 
+    @cached_property
+    def resolved_kicad_config_dir(self) -> str:
+        return self.kicad_config_dir or str(default_kicad_config_dir() or "")
+
 
 # Convert a dictionary to GuiConfig with safe defaults
 def config_from_dict(data: dict) -> GuiConfig:
@@ -199,6 +219,11 @@ def config_from_dict(data: dict) -> GuiConfig:
 
     # Update defaults with loaded data
     default_data.update(data)
+
+    if "kicad_config_dir_needs_confirmation" not in data:
+        default_data["kicad_config_dir_needs_confirmation"] = bool(
+            clean_config_text(data.get("kicad_config_dir"))
+        )
 
     # Use the platform default when older or hand-edited configs leave this blank
     if not str(default_data.get("downloads_folder", "")).strip():
@@ -448,6 +473,19 @@ def infer_part_name_from_zip(zip_path: str | Path) -> str:
     return infer_part_name_from_zip_filename(zip_path)
 
 
+def validate_kicad_config_dir(config: GuiConfig) -> str | None:
+    if config.kicad_config_dir_needs_confirmation:
+        return KICAD_CONFIG_CONFIRMATION_REQUIRED
+
+    path = config.resolved_kicad_config_dir
+    if not path:
+        return KICAD_CONFIG_NOT_DETECTED
+    if not Path(path).is_dir():
+        return f"KiCad global configuration folder does not exist: {path}"
+
+    return None
+
+
 # Validate basic config values
 def validate_gui_config(config: GuiConfig) -> list[str]:
     # Store validation messages
@@ -505,12 +543,9 @@ def validate_gui_config(config: GuiConfig) -> list[str]:
         if not config.global_library_name:
             errors.append("Global library name is empty.")
 
-        if not config.kicad_config_dir:
-            errors.append("KiCad global configuration folder is empty.")
-        elif not Path(config.kicad_config_dir).is_dir():
-            errors.append(
-                f"KiCad global configuration folder does not exist: {config.kicad_config_dir}"
-            )
+        kicad_config_error = validate_kicad_config_dir(config)
+        if kicad_config_error:
+            errors.append(kicad_config_error)
 
     # Return validation errors
     return errors

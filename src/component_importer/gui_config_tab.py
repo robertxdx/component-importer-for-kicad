@@ -109,12 +109,29 @@ class ConfigTab(QWidget):
 
         self.kicad_config_dir_edit = QLineEdit()
         self.kicad_config_dir_edit.setPlaceholderText(
-            "KiCad version folder containing sym-lib-table and fp-lib-table"
+            "No global library tables detected. Open KiCad to set them up."
         )
         self.kicad_config_dir_button = QPushButton("Browse")
+        self.kicad_config_detect_button = QPushButton("Auto-detect")
+        self.kicad_config_detect_button.setToolTip(
+            "Use the newest KiCad version with both global library tables"
+        )
         kicad_config_row = QHBoxLayout()
         kicad_config_row.addWidget(self.kicad_config_dir_edit)
         kicad_config_row.addWidget(self.kicad_config_dir_button)
+        kicad_config_row.addWidget(self.kicad_config_detect_button)
+
+        self.kicad_config_confirmation = QWidget()
+        confirmation_row = QHBoxLayout(self.kicad_config_confirmation)
+        confirmation_row.setContentsMargins(0, 0, 0, 0)
+        confirmation_label = QLabel(
+            "An earlier version saved this folder. Keep it or use Auto-detect "
+            "before importing into a global library."
+        )
+        confirmation_label.setWordWrap(True)
+        self.keep_kicad_config_button = QPushButton("Keep Folder")
+        confirmation_row.addWidget(confirmation_label, 1)
+        confirmation_row.addWidget(self.keep_kicad_config_button)
 
         # Auto import checkbox
         self.auto_import_checkbox = QCheckBox("Automatically import new ZIP files from watched folder")
@@ -137,6 +154,7 @@ class ConfigTab(QWidget):
         form_layout.addRow("Global library folder:", global_library_row)
         form_layout.addRow("Global library name:", self.global_library_name_edit)
         form_layout.addRow("KiCad global config folder:", kicad_config_row)
+        form_layout.addRow(self.kicad_config_confirmation)
         form_layout.addRow("", self.auto_import_checkbox)
         form_layout.addRow("", self.start_with_windows_checkbox)
 
@@ -165,6 +183,8 @@ class ConfigTab(QWidget):
         self.downloads_folder_button.clicked.connect(self.browse_downloads_folder)
         self.global_library_root_button.clicked.connect(self.browse_global_library_root)
         self.kicad_config_dir_button.clicked.connect(self.browse_kicad_config_dir)
+        self.kicad_config_detect_button.clicked.connect(self.detect_kicad_config_dir)
+        self.keep_kicad_config_button.clicked.connect(self.keep_kicad_config_dir)
         self.save_button.clicked.connect(self.save_config_from_fields)
         self.import_to_global_checkbox.stateChanged.connect(
             self.update_global_fields_enabled
@@ -212,7 +232,7 @@ class ConfigTab(QWidget):
         self.library_name_edit.setText(self.config.library_name)
         self.global_library_root_edit.setText(self.config.global_library_root)
         self.global_library_name_edit.setText(self.config.global_library_name)
-        self.kicad_config_dir_edit.setText(self.config.kicad_config_dir)
+        self.load_kicad_config_dir(self.config)
 
         # Set checkboxes
         self.auto_import_checkbox.setChecked(self.config.auto_import_enabled)
@@ -270,16 +290,48 @@ class ConfigTab(QWidget):
         folder = QFileDialog.getExistingDirectory(
             self,
             "Select KiCad global configuration folder",
-            self.kicad_config_dir_edit.text(),
+            self.kicad_config_dir_edit.text() or self.config.resolved_kicad_config_dir,
         )
 
         if folder:
             self.kicad_config_dir_edit.setText(folder)
+            self.kicad_config_dir_edit.setModified(True)
             self.schedule_auto_save()
+
+    def detect_kicad_config_dir(self) -> None:
+        self.kicad_config_dir_edit.clear()
+        self.auto_save_timer.stop()
+        self.auto_save_config_from_fields()
+
+    def keep_kicad_config_dir(self) -> None:
+        self.kicad_config_dir_edit.setText(self.config.kicad_config_dir)
+        self.kicad_config_dir_edit.setModified(True)
+        self.auto_save_timer.stop()
+        self.auto_save_config_from_fields()
+
+    def load_kicad_config_dir(self, config: GuiConfig) -> None:
+        path = config.resolved_kicad_config_dir
+        self.kicad_config_dir_edit.setText(path)
+        self.kicad_config_dir_edit.setModified(False)
+        self.kicad_config_dir_edit.setCursorPosition(0)
+
+        if config.kicad_config_dir_needs_confirmation:
+            hint = "Previously saved folder. Choose Keep Folder or Auto-detect."
+        elif config.kicad_config_dir:
+            hint = "Manually selected. Click Auto-detect to use the newest KiCad version."
+        elif path:
+            hint = "Automatically detected. Use Browse to choose a different folder."
+        else:
+            hint = self.kicad_config_dir_edit.placeholderText()
+
+        self.kicad_config_dir_edit.setToolTip(hint)
 
     # Keep global-only path controls quiet when the feature is disabled
     def update_global_fields_enabled(self, *args) -> None:
         enabled = self.import_to_global_checkbox.isChecked()
+        self.kicad_config_confirmation.setVisible(
+            enabled and self.config.kicad_config_dir_needs_confirmation
+        )
 
         for widget in [
             self.global_library_root_edit,
@@ -287,12 +339,18 @@ class ConfigTab(QWidget):
             self.global_library_name_edit,
             self.kicad_config_dir_edit,
             self.kicad_config_dir_button,
+            self.kicad_config_detect_button,
         ]:
             widget.setEnabled(enabled)
 
     # Build a config object from current field values
     def build_config_from_fields(self) -> GuiConfig:
         library_name = self.library_name_edit.text().strip()
+        kicad_config_dir = self.kicad_config_dir_edit.text().strip()
+        kicad_config_dir_edited = self.kicad_config_dir_edit.isModified()
+        # A displayed automatic path is only saved as an override after editing or browsing.
+        if not self.config.kicad_config_dir and not kicad_config_dir_edited:
+            kicad_config_dir = ""
 
         return GuiConfig(
             project_root=self.project_root_edit.text().strip(),
@@ -303,7 +361,11 @@ class ConfigTab(QWidget):
             import_to_global_library=self.import_to_global_checkbox.isChecked(),
             global_library_root=self.global_library_root_edit.text().strip(),
             global_library_name=self.global_library_name_edit.text().strip(),
-            kicad_config_dir=self.kicad_config_dir_edit.text().strip(),
+            kicad_config_dir=kicad_config_dir,
+            kicad_config_dir_needs_confirmation=(
+                self.config.kicad_config_dir_needs_confirmation
+                and not kicad_config_dir_edited
+            ),
             create_backups=True,
             auto_import_enabled=self.auto_import_checkbox.isChecked(),
             start_with_windows=self.start_with_windows_checkbox.isChecked(),
@@ -332,6 +394,7 @@ class ConfigTab(QWidget):
         # Reflect normalized values, such as safe library-name cleanup
         self.loading_config = True
         self.library_name_edit.setText(config.library_name)
+        self.load_kicad_config_dir(config)
         self.loading_config = False
 
         # Validate config
@@ -350,6 +413,7 @@ class ConfigTab(QWidget):
 
         # Store config
         self.config = config
+        self.update_global_fields_enabled()
 
         # Emit config
         self.configSaved.emit(config, show_log)

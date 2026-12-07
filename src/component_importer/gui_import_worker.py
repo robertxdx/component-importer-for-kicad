@@ -8,8 +8,9 @@ from pathlib import Path
 # Import component ZIP importer
 from component_importer.cad_zip_importer import import_cad_zip
 
-# Import symbol style helper
+# Import config helpers
 from component_importer.gui_config_manager import build_symbol_style_from_config
+from component_importer.gui_config_manager import validate_kicad_config_dir
 
 # Import import validator
 from component_importer.import_validator import validate_imported_part
@@ -106,6 +107,11 @@ class ImportComponentWorker(QObject):
     # Run import operation
     def run(self) -> None:
         try:
+            if self.config.import_to_global_library:
+                kicad_config_error = validate_kicad_config_dir(self.config)
+                if kicad_config_error:
+                    raise ValueError(kicad_config_error)
+
             # Convert project root to Path
             project_root = Path(self.config.project_root)
 
@@ -154,6 +160,7 @@ class ImportComponentWorker(QObject):
             # Optionally repeat the import into persistent libraries registered
             # in KiCad's per-user global library tables.
             if self.config.import_to_global_library:
+                kicad_config_dir = self.config.resolved_kicad_config_dir
                 global_root = (
                     Path(self.config.global_library_root).expanduser().resolve()
                 )
@@ -174,7 +181,7 @@ class ImportComponentWorker(QObject):
 
                 global_result["library_table_update"] = (
                     update_global_kicad_library_tables(
-                        kicad_config_dir=self.config.kicad_config_dir,
+                        kicad_config_dir=kicad_config_dir,
                         library_name=self.config.global_library_name,
                         footprint_library_path=global_result[
                             "selected_footprint_library"
@@ -198,7 +205,7 @@ class ImportComponentWorker(QObject):
                         project_root=global_root,
                         result=global_result,
                         library_name=self.config.global_library_name,
-                        table_root=self.config.kicad_config_dir,
+                        table_root=kicad_config_dir,
                         global_tables=True,
                     )
 

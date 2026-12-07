@@ -51,7 +51,11 @@ class GuiConfigFilePathTests(unittest.TestCase):
             result = subprocess.run(
                 [sys.executable, "-c", script],
                 cwd=fake_root,
-                env={"PYTHONPATH": str(fake_root / "lib"), "HOME": tmp},
+                env={
+                    "PYTHONPATH": str(fake_root / "lib"),
+                    "HOME": tmp,
+                    "USERPROFILE": tmp,
+                },
                 capture_output=True,
                 text=True,
                 check=True,

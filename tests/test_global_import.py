@@ -1,13 +1,21 @@
+import json
+import os
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from PyQt6.QtWidgets import QApplication
+
 from component_importer.cad_zip_importer import import_cad_zip
 from component_importer.import_validator import validate_imported_part
 from component_importer.gui_config_manager import GuiConfig, load_gui_config, save_gui_config
+from component_importer.gui_config_tab import ConfigTab
 from component_importer.gui_import_worker import ImportComponentWorker
+from component_importer.gui_main_window import MainWindow
+from component_importer.gui_symbol_style_tab import SymbolStyleTab
 from component_importer.library_table_updater import (
     find_library_uri_in_table,
     update_global_kicad_library_tables,
@@ -45,6 +53,33 @@ class GlobalImportTest(unittest.TestCase):
             archive.writestr("TEST_PART.kicad_sym", SYMBOL_LIBRARY)
             archive.writestr("TEST_FP.kicad_mod", FOOTPRINT)
             archive.writestr("TEST_FP.step", "STEP MODEL")
+
+    def test_saved_blank_config_detects_latest_version_with_both_tables(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as temp_dir:
+            root = Path(temp_dir)
+            config_path = root / "gui_config.json"
+            config_path.write_text('{"kicad_config_dir": ""}', encoding="utf-8")
+            config_home = root / "kicad"
+            for version in ("9.0", "10.0", "11.0"):
+                version_dir = config_home / version
+                version_dir.mkdir(parents=True)
+                (version_dir / "sym-lib-table").touch()
+                if version != "11.0":
+                    (version_dir / "fp-lib-table").touch()
+
+            with patch.dict(os.environ, {"KICAD_CONFIG_HOME": str(config_home)}):
+                config = load_gui_config(config_path)
+                self.assertEqual(
+                    config.resolved_kicad_config_dir, str(config_home / "10.0")
+                )
+                save_gui_config(config, config_path)
+
+                (config_home / "11.0" / "fp-lib-table").touch()
+                config = load_gui_config(config_path)
+                self.assertEqual(config.kicad_config_dir, "")
+                self.assertEqual(
+                    config.resolved_kicad_config_dir, str(config_home / "11.0")
+                )
 
     def test_imports_and_registers_global_library(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as temp_dir:
@@ -114,7 +149,7 @@ class GlobalImportTest(unittest.TestCase):
             self.assertFalse(unchanged["footprint_table_updated"])
             self.assertFalse(unchanged["symbol_tables_updated"])
 
-    def test_worker_imports_project_and_global_destinations(self):
+    def test_worker_imports_into_detected_global_tables(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as temp_dir:
             root = Path(temp_dir)
             project_root = root / "project"
@@ -134,6 +169,12 @@ class GlobalImportTest(unittest.TestCase):
             )
             kicad_config = root / "kicad" / "10.0"
             kicad_config.mkdir(parents=True)
+            (kicad_config / "sym-lib-table").write_text(
+                "(sym_lib_table)", encoding="utf-8"
+            )
+            (kicad_config / "fp-lib-table").write_text(
+                "(fp_lib_table)", encoding="utf-8"
+            )
             zip_path = root / "part.zip"
             self.create_zip(zip_path)
 
@@ -144,7 +185,6 @@ class GlobalImportTest(unittest.TestCase):
                 import_to_global_library=True,
                 global_library_root=str(global_root),
                 global_library_name="Global_Shared_Parts",
-                kicad_config_dir=str(kicad_config),
                 symbol_style_enabled=False,
             )
             finished = []
@@ -156,7 +196,10 @@ class GlobalImportTest(unittest.TestCase):
                 )
             )
             worker.failed.connect(failed.append)
-            worker.run()
+            with patch.dict(
+                os.environ, {"KICAD_CONFIG_HOME": str(kicad_config.parent)}
+            ):
+                worker.run()
 
             self.assertFalse(failed, failed)
             self.assertEqual(len(finished), 1)
@@ -165,7 +208,12 @@ class GlobalImportTest(unittest.TestCase):
             self.assertIn("global_import", result)
             self.assertIn("Global library: OK", output)
             self.assertTrue((project_root / "sym-lib-table").exists())
-            self.assertTrue((kicad_config / "sym-lib-table").exists())
+            for table_name in ("sym-lib-table", "fp-lib-table"):
+                self.assertIsNotNone(
+                    find_library_uri_in_table(
+                        kicad_config / table_name, "Global_Shared_Parts"
+                    )
+                )
             self.assertTrue(
                 (
                     global_root
@@ -211,6 +259,125 @@ class GlobalImportTest(unittest.TestCase):
             loaded = load_gui_config(config_path)
             self.assertTrue(loaded.import_to_global_library)
             self.assertFalse(config_path.with_name("gui_config.json.tmp").exists())
+
+
+@unittest.skipUnless(
+    os.environ.get("QT_QPA_PLATFORM") == "offscreen",
+    "GUI smoke test requires QT_QPA_PLATFORM=offscreen",
+)
+class GlobalConfigSmokeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_import_preflight_refreshes_automatic_kicad_folder(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as temp_dir:
+            root = Path(temp_dir)
+            project = root / "project"
+            project.mkdir()
+            (project / "demo.kicad_pro").write_text("{}", encoding="utf-8")
+            config_home = root / "kicad"
+            config = GuiConfig(
+                project_root=str(project),
+                downloads_folder=str(root),
+                import_to_global_library=True,
+                global_library_root=str(root / "global"),
+            )
+
+            with (
+                patch.dict(os.environ, {"KICAD_CONFIG_HOME": str(config_home)}),
+                patch(
+                    "component_importer.gui_main_window.load_gui_config", return_value=config
+                ),
+                patch("component_importer.gui_main_window.save_gui_config"),
+                patch("component_importer.gui_main_window.set_startup_enabled"),
+            ):
+                window = MainWindow()
+                self.addCleanup(window.deleteLater)
+                self.assertFalse(window.check_config_before_operation())
+
+                for version in ("9.0", "10.0"):
+                    version_dir = config_home / version
+                    version_dir.mkdir(parents=True)
+                    (version_dir / "sym-lib-table").write_text(
+                        "(sym_lib_table)", encoding="utf-8"
+                    )
+                    (version_dir / "fp-lib-table").write_text(
+                        "(fp_lib_table)", encoding="utf-8"
+                    )
+
+                    self.assertTrue(window.check_config_before_operation())
+                    self.assertEqual(
+                        window.config.resolved_kicad_config_dir, str(version_dir)
+                    )
+                    self.assertEqual(
+                        window.config_tab.kicad_config_dir_edit.text(), str(version_dir)
+                    )
+                    self.assertTrue(window.prepare_project_libraries())
+
+                    for table_name in ("sym-lib-table", "fp-lib-table"):
+                        self.assertIsNotNone(
+                            find_library_uri_in_table(
+                                version_dir / table_name, config.library_name
+                            )
+                        )
+
+    def test_legacy_folder_requires_and_remembers_a_choice(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as temp_dir:
+            root = Path(temp_dir)
+            config_path = root / "gui_config.json"
+            config_home = root / "kicad"
+            legacy_dir = config_home / "9.0"
+            legacy_dir.mkdir(parents=True)
+            newest_dir = config_home / "10.0"
+            newest_dir.mkdir()
+            (newest_dir / "sym-lib-table").touch()
+            (newest_dir / "fp-lib-table").touch()
+            config_path.write_text(
+                json.dumps({
+                    "import_to_global_library": True,
+                    "kicad_config_dir": str(legacy_dir),
+                }),
+                encoding="utf-8",
+            )
+            legacy = load_gui_config(config_path)
+
+            with (
+                patch.dict(os.environ, {"KICAD_CONFIG_HOME": str(config_home)}),
+                patch(
+                    "component_importer.gui_config_tab.save_gui_config",
+                    side_effect=partial(save_gui_config, config_path=config_path),
+                ),
+            ):
+                tab = ConfigTab(legacy)
+                self.assertFalse(tab.kicad_config_confirmation.isHidden())
+                self.assertEqual(tab.kicad_config_dir_edit.text(), str(legacy_dir))
+                styled = SymbolStyleTab(legacy).build_config_from_fields()
+                self.assertTrue(styled.kicad_config_dir_needs_confirmation)
+
+                failed = []
+                worker = ImportComponentWorker("unused.zip", "PART", legacy)
+                worker.failed.connect(failed.append)
+                worker.run()
+                self.assertIn("Choose Keep Folder or Auto-detect", failed[0])
+
+                tab.save_config_from_fields()
+                pending = load_gui_config(config_path)
+                self.assertTrue(pending.kicad_config_dir_needs_confirmation)
+
+                tab.keep_kicad_config_button.click()
+                kept = load_gui_config(config_path)
+                self.assertFalse(kept.kicad_config_dir_needs_confirmation)
+                self.assertEqual(kept.resolved_kicad_config_dir, str(legacy_dir))
+                self.assertTrue(tab.kicad_config_confirmation.isHidden())
+
+                tab.update_config(legacy)
+                tab.kicad_config_detect_button.click()
+                automatic = load_gui_config(config_path)
+                self.assertFalse(automatic.kicad_config_dir_needs_confirmation)
+                self.assertEqual(automatic.kicad_config_dir, "")
+                self.assertEqual(automatic.resolved_kicad_config_dir, str(newest_dir))
+                self.assertTrue(tab.kicad_config_confirmation.isHidden())
 
 
 if __name__ == "__main__":

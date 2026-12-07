@@ -195,9 +195,8 @@ To also create or reuse a global library, enable the global-library option and c
 
 - **Global library folder** — external storage for the actual library files
 - **Global library name** — the name displayed in KiCad
-- **KiCad global config folder** — the version folder containing KiCad's global library tables
 
-The KiCad global configuration folder is detected automatically when possible.
+The **KiCad global config folder** defaults to the newest KiCad version with both global library tables. Use **Browse** to choose a different version or **Auto-detect** to return to automatic selection.
 
 ### 3. Download a component and place it in KiCad
 

@@ -337,7 +337,7 @@ class MainWindow(QMainWindow):
             if self.config.import_to_global_library:
                 global_result = initialize_global_libraries(
                     global_library_root=self.config.global_library_root,
-                    kicad_config_dir=self.config.kicad_config_dir,
+                    kicad_config_dir=self.config.resolved_kicad_config_dir,
                     library_name=self.config.global_library_name,
                 )
         except Exception as error:
@@ -378,7 +378,9 @@ class MainWindow(QMainWindow):
         self.sync_pending_symbol_style_from_fields(show_log=False)
 
     # Commit pending config field edits and apply side effects if anything changed
-    def sync_pending_config_from_fields(self, show_log: bool = False) -> None:
+    def sync_pending_config_from_fields(
+        self, show_log: bool = False, *, refresh_automatic_kicad: bool = False
+    ) -> None:
         if not hasattr(self, "config_tab"):
             return
 
@@ -388,11 +390,15 @@ class MainWindow(QMainWindow):
 
         config = self.config_tab.build_config_from_fields()
 
-        # Reflect normalized values, such as safe library-name cleanup
-        self.config_tab.config = config
-        self.config_tab.load_config_to_fields()
-
         if config == self.config:
+            if (
+                refresh_automatic_kicad
+                and config.import_to_global_library
+                and not config.kicad_config_dir
+            ):
+                # The fresh config resolves the folder once for validation and import.
+                self.config = config
+            self.config_tab.update_config(self.config)
             return
 
         # Reuse the normal save handler so libraries/watchers/startup all update
@@ -430,7 +436,9 @@ class MainWindow(QMainWindow):
     # Validate config before operations
     def check_config_before_operation(self) -> bool:
         # Make field edits active even if the user did not press Save Configuration
-        self.sync_pending_config_from_fields(show_log=False)
+        self.sync_pending_config_from_fields(
+            show_log=False, refresh_automatic_kicad=True
+        )
 
         # Validate config
         errors = validate_gui_config(self.config)
@@ -444,18 +452,17 @@ class MainWindow(QMainWindow):
 
     # Start component import
     def start_import(self, zip_path: str, part_name: str, auto_import: bool = False) -> None:
+        if self.import_busy:
+            self.import_queue.append((zip_path, part_name, auto_import))
+            self.log(f"Import busy. Queued: {part_name}")
+            return
+
         # Check config
         if not self.check_config_before_operation():
             return
 
         # Make sure libraries are present before importing files into them
         if not self.prepare_project_libraries(show_log=False):
-            return
-
-        # If import is busy, queue this one
-        if self.import_busy:
-            self.import_queue.append((zip_path, part_name, auto_import))
-            self.log(f"Import busy. Queued: {part_name}")
             return
 
         # Mark busy

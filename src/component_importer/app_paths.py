@@ -17,6 +17,10 @@ APP_DIR_NAME = "KiCadComponentImporter"
 
 # Return the per-user folder that contains versioned KiCad configuration folders
 def kicad_config_base_dir() -> Path:
+    kicad_config_home = os.environ.get("KICAD_CONFIG_HOME")
+    if kicad_config_home:
+        return Path(kicad_config_home).expanduser()
+
     if is_windows():
         roaming_app_data = os.environ.get("APPDATA")
 
@@ -36,16 +40,18 @@ def kicad_config_base_dir() -> Path:
     return Path.home() / ".config" / "kicad"
 
 
-# Find the newest installed/initialized KiCad version configuration folder
+# Find the newest KiCad version with both global library tables initialized
 def default_kicad_config_dir() -> Path | None:
     base_dir = kicad_config_base_dir()
 
-    if not base_dir.is_dir():
+    try:
+        version_dirs = list(base_dir.iterdir())
+    except OSError:
         return None
 
     candidates = []
 
-    for candidate in base_dir.iterdir():
+    for candidate in version_dirs:
         if not candidate.is_dir():
             continue
 
@@ -54,20 +60,13 @@ def default_kicad_config_dir() -> Path | None:
         except ValueError:
             continue
 
-        candidates.append((version_key, candidate))
+        if (candidate / "sym-lib-table").is_file() and (
+            candidate / "fp-lib-table"
+        ).is_file():
+            candidates.append((version_key, candidate))
 
-    if not candidates:
-        return None
-
-    # Prefer versions where KiCad already created at least one global table.
-    initialized = [
-        item
-        for item in candidates
-        if (item[1] / "sym-lib-table").exists()
-        or (item[1] / "fp-lib-table").exists()
-    ]
-
-    return max(initialized or candidates, key=lambda item: item[0])[1]
+    newest = max(candidates, key=lambda item: item[0], default=None)
+    return newest[1] if newest else None
 
 
 # Default persistent storage for libraries registered in KiCad's global tables

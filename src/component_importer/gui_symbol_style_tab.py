@@ -613,6 +613,9 @@ class SymbolStyleTab(QWidget):
             global_library_root=self.config.global_library_root,
             global_library_name=self.config.global_library_name,
             kicad_config_dir=self.config.kicad_config_dir,
+            kicad_config_dir_needs_confirmation=(
+                self.config.kicad_config_dir_needs_confirmation
+            ),
             create_backups=True,
             auto_import_enabled=self.config.auto_import_enabled,
             start_with_windows=self.config.start_with_windows,
