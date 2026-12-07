@@ -144,7 +144,7 @@ class MainWindow(QMainWindow):
         # Subtle support link visible on every tab
         self.support_link_label = QLabel(
             'Support the app: '
-            '<a href="https://buy.stripe.com/cNieVeg1c7xbalm0CEdnW00">'
+            '<a href="https://buymeacoffee.com/rtrtechlabs">'
             '<span style="color:#0067c0; text-decoration: underline;">'
             'Buy me a coffee'
             '</span>'
