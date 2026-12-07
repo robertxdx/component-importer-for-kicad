@@ -13,7 +13,8 @@ from component_importer.app_paths import runtime_icon_path
 # Import icon class
 from PyQt6.QtGui import QIcon
 
-# Import main window
+# Import config loader and main window
+from component_importer.gui_config_manager import load_gui_config
 from component_importer.gui_main_window import MainWindow
 
 # Import application stylesheet
@@ -32,8 +33,8 @@ def run_self_test() -> None:
     # Build stylesheet to verify bundled assets can be resolved
     build_app_stylesheet()
 
-    # Import window class to verify GUI modules can load
-    from component_importer.gui_main_window import MainWindow  # noqa: F401
+    # Exercise the same config and platform defaults used when the window opens.
+    load_gui_config()
 
 
 # Main entry point

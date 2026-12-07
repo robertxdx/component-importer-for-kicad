@@ -2,7 +2,7 @@
 #define MyAppExeName "KiCadComponentImporter.exe"
 
 #ifndef MyAppVersion
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.1.8"
 #endif
 
 #ifndef SourceDir

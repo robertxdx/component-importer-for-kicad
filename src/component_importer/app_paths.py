@@ -205,7 +205,8 @@ def windows_downloads_dir() -> Path | None:
         wintypes.HANDLE,
         ctypes.POINTER(wintypes.LPWSTR),
     ]
-    shell32.SHGetKnownFolderPath.restype = wintypes.HRESULT
+    # Win32 defines HRESULT as LONG. Python 3.12 has no wintypes.HRESULT.
+    shell32.SHGetKnownFolderPath.restype = wintypes.LONG
     ole32.CoTaskMemFree.argtypes = [wintypes.LPVOID]
     ole32.CoTaskMemFree.restype = None
 
@@ -216,11 +217,8 @@ def windows_downloads_dir() -> Path | None:
         ctypes.byref(path_pointer),
     )
 
-    if result != 0:
-        return None
-
     try:
-        if not path_pointer.value:
+        if result != 0 or not path_pointer.value:
             return None
 
         return Path(path_pointer.value)

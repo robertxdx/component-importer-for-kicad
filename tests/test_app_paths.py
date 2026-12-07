@@ -9,6 +9,17 @@ from unittest import mock
 from component_importer import app_paths
 
 
+@unittest.skipUnless(sys.platform == "win32", "Windows known-folder API")
+class WindowsDownloadsTests(unittest.TestCase):
+    def test_default_downloads_without_hresult_alias(self):
+        from ctypes import wintypes
+
+        # The release's Python 3.12 runtime has no wintypes.HRESULT alias.
+        with mock.patch.dict(vars(wintypes)):
+            vars(wintypes).pop("HRESULT", None)
+            self.assertTrue(app_paths.default_downloads_dir().is_absolute())
+
+
 class GuiConfigFilePathTests(unittest.TestCase):
     def test_frozen_app_uses_user_data_dir(self):
         with mock.patch.object(app_paths, "is_frozen_app", return_value=True):
