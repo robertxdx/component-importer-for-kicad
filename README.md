@@ -18,6 +18,14 @@ The app registers the library in KiCad, assigns the downloaded footprint to the 
   >
 </p>
 
+## Video tutorial
+
+https://github.com/user-attachments/assets/145419ac-1a04-4d67-912a-8bb39b6a912d
+
+[Watch on YouTube](https://youtu.be/2tq45QJSYEA)
+
+Music by Sam Day, [BABY (NCS Release)](https://ncs.io/baby), provided by NoCopyrightSounds.
+
 [Download for Windows](https://github.com/robertxdx/component-importer-for-kicad/releases/latest/download/KiCadComponentImporter_Setup.exe) ·
 [Download for Linux](https://github.com/robertxdx/component-importer-for-kicad/releases/latest/download/KiCadComponentImporter-linux-x86_64.tar.gz) ·
 [Installation guide](docs/INSTALL.md) ·
