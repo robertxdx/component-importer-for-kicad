@@ -160,6 +160,13 @@ class ZipFolderWatcher(QObject):
 
         self.failed_files[path_key] = (stat.st_size, stat.st_mtime_ns)
 
+    # Ignore a ZIP the app imported itself so auto-import does not repeat it
+    def mark_known(self, zip_path: str | Path) -> None:
+        path_key = str(Path(zip_path).resolve())
+        self.known_files.add(path_key)
+        self.candidates.pop(path_key, None)
+        self.failed_files.pop(path_key, None)
+
     # React to an OS-reported folder change
     def on_directory_changed(self, folder: str) -> None:
         # A queued event can arrive after stop(): never re-arm a stopped watcher

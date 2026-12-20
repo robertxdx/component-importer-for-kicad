@@ -1,7 +1,7 @@
 import json
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtTest import QTest
@@ -85,6 +85,27 @@ class PreviewTests(unittest.TestCase):
             if strip.task is None:
                 break
         self.assertIsNotNone(strip.model.asset)
+        strip.deleteLater()
+
+    def test_preview_is_cached_and_3d_model_waits_for_a_dwell(self):
+        strip = PreviewStrip()
+        strip.get = Mock()
+        strip.select("C123")
+        strip.timer.stop()
+        strip.fetch()
+        self.assertEqual(strip.get.call_count, 1)
+        self.assertIn("/svgs", strip.get.call_args.args[0])
+        self.assertFalse(strip.model_timer.isActive())
+
+        strip.receive_drawings(json.dumps({"result": [{"docType": 2, "svg": SVG}]}).encode())
+        self.assertTrue(strip.symbol.isEnabled())
+        self.assertTrue(strip.model_timer.isActive())  # 3D model requested only after a pause
+        strip.model_timer.stop()
+
+        strip.select("C456")
+        strip.select("C123")  # back to the cached part: no new request
+        self.assertEqual(strip.get.call_count, 1)
+        self.assertTrue(strip.symbol.isEnabled())
         strip.deleteLater()
 
     def test_preview_controls(self):

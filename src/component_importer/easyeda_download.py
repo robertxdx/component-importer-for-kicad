@@ -7,12 +7,16 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from component_importer.symbol_footprint_linker import (
     find_list_blocks_at_depth, find_symbol_blocks, remove_blocks_from_text,
 )
 from component_importer.zip_scanner import safe_member_filename, scan_cad_zip
+
+# Pauses before retrying when EasyEDA throttles this IP (its HTTP 403 clears in a minute or two)
+RATE_LIMIT_RETRY_DELAYS = (20, 45)
 
 
 def converter_command() -> list[str]:
@@ -22,23 +26,44 @@ def converter_command() -> list[str]:
     return [sys.executable, "-m", "easyeda2kicad"]
 
 
+def _is_rate_limited(output: bytes) -> bool:
+    lowered = output.lower()
+    return any(marker in lowered for marker in
+               (b"http error 403", b"http error 429", b"403: forbidden", b"too many requests"))
+
+
 def _convert(code: str, work: Path) -> None:
     # Use a relative output path so the ZIP never embeds a machine-specific path.
     command = [*converter_command(), "--full", f"--lcsc_id={code}", f"--output={code}.kicad_sym"]
-    try:
-        process = subprocess.run(
-            command, cwd=work, timeout=120, capture_output=True,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1", "PYTHONIOENCODING": "utf-8"},
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError("The EasyEDA download timed out. Please retry.") from exc
-    except FileNotFoundError as exc:
-        raise RuntimeError("EasyEDA downloader missing. Reinstall the app or its dependencies.") from exc
-    if process.returncode:
-        if b"No module named easyeda2kicad" in process.stderr:
+    environment = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1", "PYTHONIOENCODING": "utf-8"}
+    detail = b""
+    for attempt, delay in enumerate((0, *RATE_LIMIT_RETRY_DELAYS)):
+        if delay:
+            time.sleep(delay)
+        try:
+            process = subprocess.run(
+                command, cwd=work, timeout=120, capture_output=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=environment,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("The EasyEDA download timed out. Please retry.") from exc
+        except FileNotFoundError as exc:
+            raise RuntimeError("EasyEDA downloader missing. Reinstall the app or its dependencies.") from exc
+        detail = (process.stderr or b"") + (process.stdout or b"")
+        if process.returncode == 0:
+            return
+        if b"No module named easyeda2kicad" in detail:
             raise RuntimeError("Install the project's easyeda2kicad dependency and retry.")
-        raise RuntimeError(f"EasyEDA could not supply KiCad files for {code}. Check the connection or try another part.")
+        if _is_rate_limited(detail) and attempt < len(RATE_LIMIT_RETRY_DELAYS):
+            # EasyEDA blocks an IP for a short while after a burst of API calls
+            continue
+        break
+    if _is_rate_limited(detail):
+        raise RuntimeError(
+            f"EasyEDA is limiting requests from this computer (HTTP 403). "
+            f"Wait a minute or two, then import {code} again."
+        )
+    raise RuntimeError(f"EasyEDA could not supply KiCad files for {code}. Check the connection or try another part.")
 
 
 def _publish(archive: Path, folder: Path, stem: str) -> Path:

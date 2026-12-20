@@ -17,6 +17,27 @@ class Part:
     specs: Specs = Specs()
     index_stock: int | None = None
     index_price: Decimal | None = None
+    is_basic: bool = False
+    is_preferred: bool = False
+    in_stock: bool | None = None
+
+    @property
+    def tier(self) -> str:
+        """JLCPCB assembly tier flag as shown next to the package."""
+        if self.is_basic:
+            return "Basic"
+        if self.is_preferred:
+            return "Preferred"
+        return ""
+
+    @property
+    def tier_rank(self) -> int | None:
+        """Sort key for the assembly tier; unknown tiers sort last."""
+        if self.is_basic:
+            return 2
+        if self.is_preferred:
+            return 1
+        return None
 
 
 @dataclass(frozen=True)
@@ -132,11 +153,15 @@ class LcscProvider:
                 # The index's stock and price refer to assembly inventory, not LCSC.
                 description = _text(row.get("description"))
                 stock = row.get("stock")
+                in_stock = row.get("in_stock")
                 results[code] = Part(
                     code, _text(row.get("mfr")), _text(row.get("package")),
                     description, specifications(description),
                     stock if type(stock) is int and stock >= 0 else None,
                     _price(row.get("price", row.get("price1"))),
+                    row.get("is_basic") is True,
+                    row.get("is_preferred") is True,
+                    in_stock if isinstance(in_stock, bool) else None,
                 )
             if len(results) >= self.limit:
                 break

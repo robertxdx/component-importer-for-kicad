@@ -91,7 +91,10 @@ The external library folder contains the actual component files. The KiCad globa
 - Apply optional KiCad-style symbol formatting
 - Detect and skip components already in a library
 - Look up LCSC parts, stock, price breaks and datasheets without an API key
-- Download a KiCad ZIP from EasyEDA directly into the selected watch folder
+- Filter by JLCPCB Basic/Preferred parts or in-JLC-stock, and sort by tier
+- Search value ranges (`100nF 16V+`, `10k..100kΩ`) and metric package codes (`1608` = `0603`)
+- Pin favourite parts and refresh their LCSC stock and starting price
+- Download a KiCad ZIP from EasyEDA and import it in one click
 - Create backups before modifying library files
 - Validate symbols, footprints, models and library registration
 - Support Windows, Ubuntu-based Linux distributions and Arch Linux
@@ -242,9 +245,19 @@ For ZIPs already in the folder when watching starts, open the **Manual Import** 
 
 In **Search**, enter an LCSC number such as `C6186` for a direct lookup. No account or API key is required.
 
-Choose a category to browse or type a part number or specifications. Try `buck 3.3v` for fixed-output step-down converters, `10k ohm 0603 1%` for resistors, or `0.1 µF 0402` for capacitors. The search recognizes equivalent values such as `4k7` and `4700 ohms`. It infers specifications from descriptions, so check the datasheet before choosing a part.
+Type a part number, a description or specifications. Try `buck 3.3v` for fixed-output step-down converters, `10k ohm 0603 1%` for resistors, or `0.1 µF 0402` for capacitors. The search recognizes equivalent values such as `4k7` and `4700 ohms`, metric package codes (`1608` = `0603`) and ranges such as `100nF 16V+ 0402`, `cap <=10V` or `10k..100kΩ 0603`. It infers specifications from descriptions, so check the datasheet before choosing a part.
 
-Browse the component families or type a query directly. Sort by **Name**, **Price**, **Package** or **Stock**. Stock starts highest first and price starts lowest first. Click the arrow to reverse the order. Missing values appear last.
+Press Enter or click **Search** to run a query, and earlier searches are offered again in the search box.
+
+Sort by **Name**, **Price**, **Package**, **Stock** or **JLC tier**. Stock starts highest first and price starts lowest first. Click the arrow to reverse the order. Missing values appear last.
+
+The **JLC tier** column marks parts JLCPCB assembles as Basic or Preferred. Tick **Basic / Preferred** or **In JLC stock** above the table to hide the rest; the count shows how many matches were hidden.
+
+Press **Add to favorites** in the details panel to pin a part. Pinned parts show a star in results, and the **Favorites** tab under the search box lists them with their current LCSC stock and starting price, refreshed from LCSC each time the view opens. Every pinned part has a tick box with **Select all** and a summary line; the blue **Import selected to KiCad** button imports the ticked parts and is disabled while nothing is ticked (the ticks are saved between sessions). In the Favorites view the **BOM** column shows the BOM quantity of a pinned part and **Remove from BOM** takes it out of the BOM.
+
+To build a bill of materials, type the quantity next to **Add to BOM** and press the button. The **BOM** tab lists each line with its quantity, LCSC stock and starting price. Every line has a tick box and the quantity can be edited in the table. **Select all** ticks the whole BOM, **Delete selected** removes the ticked lines, and the blue **Import selected to KiCad** button downloads and imports only the ticked parts (it is disabled until at least one line is ticked, and reads **Import to KiCad** otherwise). **Export CSV** saves the BOM with unit prices and line totals (UTF-8 with BOM so Excel opens it cleanly). **Import CSV** reads LCSC numbers and quantities from comma, semicolon or tab separated files: it recognizes headers such as `LCSC`, `LCSC Part #`, `Quantity`/`Qty`, `Comment`/`MPN`, `Footprint`/`Package`, `Description`, and headerless `C6186,10` rows. Existing lines have their quantity updated, duplicate codes in one file add up, and lines without a valid LCSC number are skipped and counted. The BOM is stored in `search_bom.json` beside the app config and refreshes stock and price from LCSC when the view opens. Adding the same part again updates its quantity. A **Total BOM cost** line under the search box shows an estimated total in USD: each line is priced with the LCSC price break that applies to its quantity (shown in the **Unit price** column), and editing a quantity or refreshing LCSC updates both. It excludes shipping, taxes and assembly, and lines without an LCSC price are counted as unpriced.
+
+The **Search**, **Favorites** and **BOM** tabs under the search box switch views on the same page. Returning to **Search** re-runs the last query, and the blue **Import to KiCad** button imports the highlighted part outside the BOM view or the ticked BOM lines inside it.
 
 Manufacturer part numbers, keywords and category searches go to the public [JLCSearch index](https://github.com/tscircuit/docs/blob/main/docs/web-apis/jlcsearch-api.md). Search compares a limited set of candidates from this index. The **JLC stock** and **JLC price** columns use indexed assembly inventory and USD estimates. These can differ from LCSC. For a broader search, use **Search LCSC website**.
 
@@ -260,7 +273,9 @@ Previews stay in memory and do not trigger imports. They show EasyEDA source dra
 
 Select a part and click **Import to KiCad**. The app runs [easyeda2kicad](https://github.com/uPesy/easyeda2kicad.py) to fetch EasyEDA data by LCSC number. It saves a ZIP containing the symbol, footprint and available STEP and WRL models in **Configuration → Downloads/watch folder**. The button uses the folder selected when you clicked it. Existing downloads are preserved.
 
-With auto-import enabled, the existing watcher picks up the completed ZIP. Otherwise, select the file in **Manual Import**. If the symbol or footprint is missing, no ZIP is published. If only the 3D model is missing, the app saves the other files and displays a notice. Check the symbol pins, footprint and model alignment against the datasheet before using a new component.
+The import starts straight away, whether or not **Automatically import new ZIP files** is enabled; the folder watcher ignores a ZIP the app imported itself. If the symbol or footprint is missing, no ZIP is published. If only the 3D model is missing, the app saves the other files and displays a notice. Check the symbol pins, footprint and model alignment against the datasheet before using a new component. **Manual Import** is only needed for KiCad ZIPs you downloaded yourself. Progress and failures appear in the **Activity log** (a failed download opens it with the reason).
+
+EasyEDA limits requests from one computer after a burst of API calls and answers with a bare HTTP 403 for a minute or two. The app retries twice and, if it still fails, reports that EasyEDA is limiting requests, so wait a minute and try again. Previews are cached, spaced out and fetch the 3D model only after the row stays selected for a moment to keep request volume low.
 
 ## Safety and backups
 

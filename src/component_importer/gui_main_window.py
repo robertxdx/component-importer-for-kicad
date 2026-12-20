@@ -165,9 +165,9 @@ class MainWindow(QMainWindow):
         self.how_to_use_tab = HowToUseTab()
         for widget, title, glyph in (
             (self.config_tab, "Configuration", "settings"),
+            (self.search_tab, "Search", "search"),
             (self.symbol_style_tab, "Symbol Style", "style"),
             (self.import_tab, "Manual Import", "archive"),
-            (self.search_tab, "Search", "search"),
             (self.how_to_use_tab, "How to use", "book"),
         ):
             self.tabs.addWidget(widget)
@@ -221,6 +221,8 @@ class MainWindow(QMainWindow):
         self.symbol_style_tab.logMessage.connect(self.log)
         self.import_tab.logMessage.connect(self.log)
         self.import_tab.importRequested.connect(self.start_import)
+        self.search_tab.logMessage.connect(self.log)
+        self.search_tab.importRequested.connect(self.import_search_download)
         self.current_tab_index = self.tabs.currentIndex()
         self.tabs.currentChanged.connect(self.on_current_tab_changed)
 
@@ -521,6 +523,14 @@ class MainWindow(QMainWindow):
 
         # Start import
         self.start_import(zip_path, part_name, auto_import=True)
+
+    # Import a component ZIP downloaded from the Search tab straight away
+    def import_search_download(self, zip_path: str) -> None:
+        # The folder watcher must not hand the same ZIP to the importer twice
+        self.watcher.mark_known(zip_path)
+        part_name = infer_part_name_from_zip(zip_path)
+        self.log(f"Importing {part_name} from Search")
+        self.start_import(zip_path, part_name, auto_import=False)
 
     # Validate config before operations
     def check_config_before_operation(self) -> bool:

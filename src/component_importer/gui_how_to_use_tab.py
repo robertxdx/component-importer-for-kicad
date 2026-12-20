@@ -49,14 +49,27 @@ class HowToUseTab(QWidget):
             <h2><a name="search"></a>Find a part on LCSC</h2>
             <p>
               In <b>Search</b>, enter an LCSC number such as <code>C6186</code>
-              for a direct lookup. You can also browse categories or try
+              for a direct lookup, or try
               <code>buck 3.3v</code> for fixed-output converters and
               <code>10k ohm 0603</code> for resistors. No API key is required.
+              Press Enter or the <b>Search</b> button to run a query, and recent
+              searches are offered again in the search box.
             </p>
             <p>
-              Use <b>Sort by</b> to order matches by name, price, package or stock.
-              Click the arrow to reverse the order. The category shortcuts on the search
-              page are grouped by component family.
+              Specifications accept ranges: <code>100nF 16V+ 0402</code>,
+              <code>cap &lt;=10V</code> or <code>10k..100kΩ 0603</code>.
+              Metric SMD sizes such as <code>1608</code> are understood as
+              their imperial equivalent (<code>0603</code>).
+            </p>
+            <p>
+              The <b>JLC tier</b> column marks parts JLCPCB assembles as
+              <b>Basic</b> or <b>Preferred</b>. Tick <b>Basic / Preferred</b>
+              or <b>In JLC stock</b> above the table to hide everything else;
+              the count shows how many parts were hidden.
+            </p>
+            <p>
+              Use <b>Sort by</b> to order matches by name, price, package,
+              stock or tier. Click the arrow to reverse the order.
             </p>
             <p>
               Click <b>JLC stock</b> for highest stock first or <b>JLC price</b>
@@ -65,6 +78,42 @@ class HowToUseTab(QWidget):
               which covers part of the catalog. Select a row to see LCSC stock,
               quantity pricing and the datasheet. Check the specifications there.
               If a part is missing, use <b>Search LCSC website</b>.
+            </p>
+            <p>
+              Press <b>Add to favorites</b> in the details panel to pin a part.
+              Pinned parts get a star in results, and the <b>Favorites</b> tab
+              under the search box lists them with their current LCSC stock and
+              starting price, refreshed from LCSC each time you open it. Each
+              pinned part has a tick box and <b>Select all</b> ticks them all;
+              the blue <b>Import selected to KiCad</b> button imports the ticked
+              parts and is disabled while nothing is ticked. The
+              <b>BOM</b> column shows the BOM quantity of a pinned part and
+              <b>Remove from BOM</b> takes it out of the BOM.
+            </p>
+            <p>
+              The <b>Search</b>, <b>Favorites</b> and <b>BOM</b> tabs under the
+              search box switch views; returning to <b>Search</b> runs the last
+              query again.
+            </p>
+            <p>
+              To build a bill of materials, type the quantity next to
+              <b>Add to BOM</b> in the details panel and press the button.
+              The <b>BOM</b> tab lists every line with its
+              quantity, LCSC stock and starting price. Each line has a tick box
+              and the quantity can be edited in the table. Use <b>Select all</b>,
+              <b>Delete selected</b> to remove the ticked lines, or the blue
+              <b>Import selected to KiCad</b> button, which imports just the
+              ticked parts (it stays disabled until a line is ticked). <b>Export
+              CSV</b> saves the BOM, with unit prices and line totals, to a
+              file; <b>Import CSV</b> adds or updates lines from a CSV with
+              LCSC numbers and quantities (for example a JLCPCB BOM or a file
+              exported here). Your BOM is saved
+              between sessions and its stock and price refresh from LCSC when
+              the view opens. A <b>Total BOM cost</b> line under the search box
+              shows the estimated total in USD, using
+              the LCSC price break for each line's quantity; the <b>Unit
+              price</b> column shows the price used. Changing a quantity
+              updates both. Shipping, taxes and assembly are not included.
             </p>
             <p>
               Select a row to preview its EasyEDA symbol, footprint and 3D model.
@@ -77,11 +126,14 @@ class HowToUseTab(QWidget):
             <ol>
               <li>In <b>Search</b>, select a part and click <b>Import to KiCad</b>.
                   The app downloads the EasyEDA symbol, footprint and available
-                  3D models into a ZIP in your <b>Downloads / watch folder</b>.</li>
-              <li>With auto-import enabled, wait for the import confirmation.
-                  Otherwise, select the downloaded ZIP in <b>Manual Import</b>
-                  and click <b>Import ZIP</b>. You can also use this tab for
-                  KiCad ZIPs from other providers.</li>
+                  3D models into a ZIP in your <b>Downloads / watch folder</b>
+                  and imports it into your libraries straight away.</li>
+              <li>Wait for the import confirmation. Progress and any failure
+                  are written to the <b>Activity log</b> at the bottom; a failure
+                  opens it automatically. EasyEDA can briefly limit requests
+                  from one computer (HTTP 403): the app retries, and if it still
+                  fails, wait a minute and try again. Use <b>Manual Import</b>
+                  only for KiCad ZIPs you already have or downloaded yourself.</li>
               <li>Open your schematic in KiCad. In <b>Add Symbol</b>, find the
                   part by name or under your library name and place it. When
                   the app matches a footprint from the ZIP, it links the

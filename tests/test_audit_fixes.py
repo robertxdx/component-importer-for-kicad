@@ -4,7 +4,7 @@ ZIP scanning, CLI config handling, watcher and config robustness)."""
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import unittest
 from zipfile import ZipFile
 
@@ -355,6 +355,24 @@ class WatcherTests(TempFolderTest):
 
         self.assertEqual(detected, [str(zip_path)])
 
+    def test_mark_known_keeps_the_app_own_import_out_of_auto_detect(self):
+        from component_importer.gui_scan_watcher import ZipFolderWatcher
+
+        watcher = ZipFolderWatcher()
+        detected = []
+        watcher.zipDetected.connect(detected.append)
+        watcher.start(str(self.root), stable_delay_seconds=0)
+
+        zip_path = self.root / "imported.zip"
+        with ZipFile(zip_path, "w") as archive:
+            archive.writestr("A.kicad_sym", SYMBOL_TEMPLATE.format(name="A"))
+        watcher.mark_known(zip_path)
+        watcher.scan_for_new_zip_candidates()
+        watcher.check_candidates()
+
+        self.assertEqual(detected, [])
+        self.assertEqual(watcher.candidates, {})
+
 
 class EasyEdaPublishTests(TempFolderTest):
     def test_publish_falls_back_when_hardlinks_are_unavailable(self):
@@ -431,6 +449,53 @@ class MainWindowExitTests(TempFolderTest):
         with patch("component_importer.gui_config_tab.save_gui_config", side_effect=PermissionError("locked")):
             # Must not raise: PyQt6 terminates the process on an unhandled slot exception
             window.config_tab.commit_config_from_fields(show_log=True)
+
+    def test_search_download_is_imported_and_ignored_by_the_watcher(self):
+        from component_importer.gui_config_manager import GuiConfig
+        from component_importer.gui_main_window import MainWindow
+
+        config = GuiConfig(downloads_folder=str(self.root), auto_import_enabled=True)
+        with patch("component_importer.gui_main_window.load_gui_config", return_value=config), \
+                patch("component_importer.gui_main_window.save_gui_config"), \
+                patch.object(MainWindow, "prepare_project_libraries"), \
+                patch.object(MainWindow, "apply_startup_setting"), \
+                patch.object(MainWindow, "build_tray_icon"):
+            window = MainWindow()
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.hide)
+        window.watcher = Mock()
+        window.start_import = Mock(return_value=True)
+
+        with patch("component_importer.gui_main_window.infer_part_name_from_zip", return_value="PART"):
+            window.import_search_download("C:/watch/PART_C1.zip")
+
+        window.watcher.mark_known.assert_called_once_with("C:/watch/PART_C1.zip")
+        window.start_import.assert_called_once_with("C:/watch/PART_C1.zip", "PART", auto_import=False)
+
+    def test_search_messages_reach_the_activity_log_and_open_it_on_failure(self):
+        from component_importer.gui_config_manager import GuiConfig
+        from component_importer.gui_main_window import MainWindow
+
+        config = GuiConfig(downloads_folder=str(self.root), auto_import_enabled=True)
+        with patch("component_importer.gui_main_window.load_gui_config", return_value=config), \
+                patch("component_importer.gui_main_window.save_gui_config"), \
+                patch.object(MainWindow, "prepare_project_libraries"), \
+                patch.object(MainWindow, "apply_startup_setting"), \
+                patch.object(MainWindow, "build_tray_icon"):
+            window = MainWindow()
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.hide)
+        window.show()
+        self.assertFalse(window.log_output.isVisible())
+
+        message = ("Download failed for C2838500. EasyEDA is limiting requests "
+                   "from this computer (HTTP 403).")
+        window.search_tab.logMessage.emit(message)
+
+        self.assertIn("Download failed for C2838500", window.log_output.toPlainText())
+        self.assertTrue(window.log_button.isChecked())
+        self.assertTrue(window.log_output.isVisible())
+        self.assertIn("Download failed for C2838500", window.status_message.toolTip())
 
 
 class ConfigurationAutosaveTests(TempFolderTest):

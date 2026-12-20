@@ -79,6 +79,7 @@ def build_app_stylesheet(dark: bool = False) -> str:
     QLabel:disabled, QCheckBox:disabled { color: $disabled; }
     QLabel#partTitle { font-size: 15pt; font-weight: 600; color: $title; }
     QLabel#emphasis { font-weight: 600; color: $emphasis; }
+    QLabel#bomTotal { font-size: 16pt; font-weight: 700; color: $emphasis; }
     QPushButton#theme {
         background: #1c3656; border: 1px solid #405977; border-radius: 8px; padding: 0;
     }
@@ -145,6 +146,14 @@ def build_app_stylesheet(dark: bool = False) -> str:
     QPushButton#category:hover { border-color: $focus; background: $hover; }
     QPushButton#example { color: $accent; border: none; background: $tint; border-radius: 14px; padding: 4px 12px; }
     QPushButton#example:hover { background: $selected; }
+    QPushButton#viewTab {
+        background: transparent; border: none; border-bottom: 2px solid transparent;
+        border-radius: 0; color: $muted; padding: 6px 10px 5px;
+    }
+    QPushButton#viewTab:hover { background: $hover; color: $button_text; }
+    QPushButton#viewTab:checked { color: $accent; border-bottom-color: $accent; }
+    QPushButton#sortDirection { padding: 0; font-size: 13pt; }
+    QFrame#divider { background: $line; border: none; }
     QPushButton:focus, QPushButton#link:focus, QPushButton#topic:focus,
     QPushButton#category:focus, QPushButton#example:focus { border: 1px solid $focus; }
     QPushButton#primary:focus { border-color: $focus; }

@@ -64,6 +64,16 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertFalse(load_gui_config(config_file).dark_mode)
                 self.assertEqual(self.app.styleSheet(), build_app_stylesheet(False))
 
+    def test_tabs_run_configuration_search_then_the_rest(self):
+        window = self.window
+        titles = [window.navigation.tabText(index) for index in range(window.navigation.count())]
+        self.assertEqual(titles, ["Configuration", "Search", "Symbol Style",
+                                  "Manual Import", "How to use"])
+        widgets = [window.tabs.widget(index) for index in range(window.tabs.count())]
+        self.assertEqual(widgets, [window.config_tab, window.search_tab,
+                                   window.symbol_style_tab, window.import_tab,
+                                   window.how_to_use_tab])
+
     def test_navigation_and_log_stay_in_sync(self):
         window = self.window
         self.assertFalse(window.log_output.isVisible())

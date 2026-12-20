@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from component_importer.easyeda_download import download_kicad_zip
+from component_importer.easyeda_download import _convert, download_kicad_zip
 from component_importer.file_discovery import iter_zip_files
 from component_importer.gui_config_manager import infer_part_name_from_zip
 
@@ -83,3 +83,37 @@ class EasyedaDownloadTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     download_kicad_zip(code, folder)
             run.assert_not_called()
+
+    def test_rate_limit_403_is_retried_before_succeeding(self):
+        blocked = subprocess.CompletedProcess(
+            "convert", 1, b"", b"[ERROR] API request failed: HTTP Error 403: Forbidden\n"
+        )
+        ok = subprocess.CompletedProcess("convert", 0, b"", b"")
+        with patch("component_importer.easyeda_download.subprocess.run",
+                   side_effect=[blocked, ok]) as run, \
+             patch("component_importer.easyeda_download.time.sleep") as sleep:
+            _convert("C123", self.folder)
+        self.assertEqual(run.call_count, 2)
+        sleep.assert_called_once_with(20)
+
+    def test_persistent_rate_limit_is_reported_after_retries(self):
+        blocked = subprocess.CompletedProcess(
+            "convert", 1, b"", b"[ERROR] API request failed: HTTP Error 403: Forbidden\n"
+        )
+        with patch("component_importer.easyeda_download.subprocess.run",
+                   return_value=blocked) as run, \
+             patch("component_importer.easyeda_download.time.sleep") as sleep:
+            with self.assertRaisesRegex(RuntimeError, "limiting requests"):
+                _convert("C123", self.folder)
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [20, 45])
+
+    def test_other_converter_errors_are_not_retried(self):
+        broken = subprocess.CompletedProcess("convert", 1, b"", b"unexpected server hiccup")
+        with patch("component_importer.easyeda_download.subprocess.run",
+                   return_value=broken) as run, \
+             patch("component_importer.easyeda_download.time.sleep") as sleep:
+            with self.assertRaisesRegex(RuntimeError, "could not supply"):
+                _convert("C123", self.folder)
+        self.assertEqual(run.call_count, 1)
+        sleep.assert_not_called()

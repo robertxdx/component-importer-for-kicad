@@ -1,17 +1,21 @@
 from decimal import Decimal
 import json
 import os
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtNetwork import QNetworkReply
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
-from component_importer.component_query import parse_query, specifications
+from component_importer.bom_io import export_bom_csv, read_bom_csv
+from component_importer.component_query import normalize_package, parse_query, specifications
 from component_importer.gui_search_tab import SearchTab, sorted_parts
-from component_importer.online_component_search import LcscProvider
+from component_importer.online_component_search import LcscProvider, Part
+from component_importer.search_store import BomItem, SearchStore
 
 
 INDEX = {"components": [
@@ -126,6 +130,56 @@ class ProviderTests(unittest.TestCase):
             ordered = sorted_parts(parts, field, descending)
             self.assertEqual((ordered[0].code, ordered[-1].code), (first, "C3"))
 
+    def test_part_tier_and_stock_flags_from_index(self):
+        parts = self.provider.parse_results({"components": [
+            {"lcsc": 1, "is_basic": True, "stock": 10, "in_stock": True},
+            {"lcsc": 2, "is_preferred": True, "stock": 0, "in_stock": False},
+            {"lcsc": 3},
+        ]})
+        self.assertEqual([part.tier for part in parts], ["Basic", "Preferred", ""])
+        self.assertEqual([part.tier_rank for part in parts], [2, 1, None])
+        self.assertIs(parts[0].in_stock, True)
+        self.assertIs(parts[1].in_stock, False)
+        self.assertIsNone(parts[2].in_stock)
+
+
+class QueryRangeTests(unittest.TestCase):
+    def parts(self):
+        rows = [
+            (1, "100nF 50V X7R ±10% MLCC Capacitor 0402"),
+            (2, "100nF 16V X5R ±20% MLCC Capacitor 0402"),
+            (3, "100nF 6.3V X5R ±20% MLCC Capacitor 0402"),
+        ]
+        return [Part(f"C{code}", f"MPN{code}", "0402", text, specifications(text), 100, None)
+                for code, text in rows]
+
+    def test_operators_and_between_ranges(self):
+        parts = self.parts()
+        cases = {
+            "100nF 25V+ 0402": ["C1"],
+            "100nF >=16V 0402": ["C1", "C2"],
+            "100nF <=10V 0402": ["C3"],
+            "100nF 10V..16V 0402": ["C2"],
+            "100nF >= 16V 0402": ["C1", "C2"],
+        }
+        for text, expected in cases.items():
+            query = parse_query(text)
+            self.assertEqual([part.code for part in parts if query.matches(part)], expected, text)
+
+    def test_range_parts_are_not_also_exact_requirements(self):
+        query = parse_query("100nF 16V+ 0402")
+        self.assertEqual(query.requirements, ("100nF",))
+        self.assertEqual(query.ranges, ((">=", "16V"),))
+        self.assertEqual(query.package, "0402")
+
+    def test_metric_package_aliases(self):
+        self.assertEqual(parse_query("10k ohm 1608").package, "0603")
+        self.assertEqual(normalize_package("1005"), "0402")
+        self.assertEqual(normalize_package("0603"), "0603")
+        part = Part("C1", "MPN", "0402", "10kΩ Chip Resistor", specifications("10kΩ Chip Resistor"))
+        self.assertTrue(parse_query("10k ohm 1005").matches(part))
+        self.assertFalse(parse_query("10k ohm 1608").matches(part))
+
 
 class SearchTabTests(unittest.TestCase):
     @classmethod
@@ -134,7 +188,10 @@ class SearchTabTests(unittest.TestCase):
             cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.tab = SearchTab()
+        store_dir = TemporaryDirectory()
+        self.addCleanup(store_dir.cleanup)
+        self.store = SearchStore(store_dir.name)
+        self.tab = SearchTab(store=self.store)
         self.tab.network = Mock()
         self.tab.network.get.side_effect = lambda request: Mock()
 
@@ -187,7 +244,8 @@ class SearchTabTests(unittest.TestCase):
         self.assertTrue(self.tab.catalog_button.isEnabled())
 
     def test_category_shortcut_and_sorting(self):
-        self.tab.browse_category("Resistors")
+        self.tab.set_query_text("Resistors")
+        self.tab.search()
         self.finish(self.tab.pending, {"components": [
             {"lcsc": 1, "package": "0603", "stock": 5, "price": 0.02,
              "description": "10kΩ ±5% Chip Resistor"},
@@ -199,13 +257,13 @@ class SearchTabTests(unittest.TestCase):
         self.assertEqual(self.tab.query_edit.text(), "Resistors")
         self.assertEqual(self.tab.query.category, "Resistors")
         self.assertEqual([self.tab.order.itemText(i) for i in range(self.tab.order.count())],
-                         ["Name", "Price", "Package", "Stock"])
+                         ["Name", "Price", "Package", "Stock", "JLC tier"])
         self.assertIn("3 matches", self.tab.count.text())
-        self.tab.sort_column(5)
+        self.tab.sort_column(6)
         self.assertEqual(self.tab.table.item(0, 1).text(), "C2")
-        self.tab.sort_column(5)
+        self.tab.sort_column(6)
         self.assertEqual(self.tab.table.item(0, 1).text(), "C3")
-        self.tab.sort_column(4)
+        self.tab.sort_column(5)
         self.assertTrue(self.tab.direction.isChecked())
         self.assertEqual(self.tab.table.item(0, 1).text(), "C3")
 
@@ -221,6 +279,8 @@ class SearchTabTests(unittest.TestCase):
         self.tab.try_example("regulator")
         self.finish(self.tab.pending, INDEX)
         self.tab.update_config(Mock(downloads_folder="Selected", auto_import_enabled=False))
+        emitted = []
+        self.tab.importRequested.connect(emitted.append)
         with patch("component_importer.gui_search_tab.download_kicad_zip",
                    return_value=("Selected/C123.zip", False)) as download:
             self.tab.table.setCurrentCell(1, 0)
@@ -236,4 +296,615 @@ class SearchTabTests(unittest.TestCase):
             self.assertTrue(self.tab.download_button.isEnabled())
             self.assertIn("C123.zip", self.tab.download_status.text())
             self.assertIn("No 3D model", self.tab.download_status.text())
-            self.assertIn("Manual Import", self.tab.download_status.text())
+            self.assertIn("Importing", self.tab.download_status.text())
+            # Import to KiCad always asks the window to import, regardless of auto-import
+            self.assertEqual(emitted, ["Selected/C123.zip"])
+
+    def test_tier_and_stock_filters_hide_rows(self):
+        self.tab.try_example("regulator")
+        self.finish(self.tab.pending, {"components": [
+            {"lcsc": 1, "mfr": "A", "package": "SOT-23", "stock": 100, "description": "LDO Fixed", "is_basic": True},
+            {"lcsc": 2, "mfr": "B", "package": "SOT-23", "stock": 0, "description": "LDO Fixed", "is_preferred": True},
+            {"lcsc": 3, "mfr": "C", "package": "SOT-23", "description": "LDO Fixed"},
+        ]})
+        self.assertEqual(self.tab.table.rowCount(), 3)
+
+        self.tab.basic_filter.setChecked(True)
+        self.assertEqual(self.tab.table.rowCount(), 2)
+        self.assertIn("2 shown of 3", self.tab.count.text())
+
+        self.tab.stock_filter.setChecked(True)
+        self.assertEqual(self.tab.table.rowCount(), 1)
+        self.assertEqual(self.tab.table.item(0, 1).text(), "C1")
+
+        self.tab.basic_filter.setChecked(False)
+        self.tab.stock_filter.setChecked(False)
+        self.assertEqual(self.tab.table.rowCount(), 3)
+
+    def test_typing_does_not_search_until_enter_or_the_button(self):
+        self.tab.try_example("regulator")
+        self.finish(self.tab.pending, INDEX)
+        self.assertEqual(self.tab.history, ["regulator"])
+        self.assertEqual(self.tab.completer_model.stringList(), ["regulator"])
+        self.tab.cancel_request()  # drop the pending details lookup of the selected row
+
+        # Typing must not start a search on its own
+        before = self.tab.network.get.call_count
+        self.tab.query_edit.setText("buck")
+        QTest.qWait(700)  # longer than the old debounce delay
+        self.assertEqual(self.tab.network.get.call_count, before)
+        self.assertEqual(self.tab.query_edit.text(), "buck")
+
+        # Enter runs the search and records the query
+        self.tab.query_edit.returnPressed.emit()
+        self.finish(self.tab.pending, INDEX)
+        self.assertEqual(self.tab.history, ["buck", "regulator"])
+        self.assertEqual(self.store.load_history(), ["buck", "regulator"])
+
+        # The Search button does the same without the keyboard
+        self.tab.query_edit.setText("ldo")
+        self.assertEqual(self.tab.network.get.call_count, before + 1)
+        self.tab.search_button.click()
+        self.finish(self.tab.pending, INDEX)
+        self.assertEqual(self.tab.history, ["ldo", "buck", "regulator"])
+
+    def test_favorite_toggle_stores_part_and_marks_row(self):
+        self.tab.try_example("c6186")
+        self.finish(self.tab.pending, PRODUCT)
+        self.assertEqual(self.tab.favorite_button.text(), "☆ Add to favorites")
+
+        self.tab.favorite_button.click()
+
+        self.assertIn("C6186", self.tab.favorites)
+        self.assertIn("★", self.tab.favorite_button.text())
+        self.assertEqual(self.tab.favorites_button.text(), "Favorites (1)")
+        self.assertTrue(self.tab.table.item(0, 0).text().startswith("★ "))
+        saved = self.store.load_favorites()
+        self.assertEqual(list(saved), ["C6186"])
+        self.assertEqual(saved["C6186"].stock, 1250)
+        self.assertEqual(saved["C6186"].price, "0.1574")
+
+        self.tab.favorite_button.click()
+        self.assertNotIn("C6186", self.tab.favorites)
+        self.assertEqual(self.store.load_favorites(), {})
+        self.assertFalse(self.tab.table.item(0, 0).text().startswith("★"))
+
+    def test_favorites_view_shows_cached_values_and_refreshes(self):
+        self.tab.try_example("c6186")
+        self.finish(self.tab.pending, PRODUCT)
+        self.tab.favorite_button.click()
+        self.tab.cancel_request()
+
+        self.tab.favorites_button.click()
+
+        self.assertEqual(self.tab.view, "favorites")
+        self.assertEqual(self.tab.table.rowCount(), 1)
+        self.assertEqual(self.tab.table.item(0, 1).text(), "C6186")
+        self.assertIn("1,250", self.tab.table.item(0, 5).text())
+        self.assertIn("0.1574", self.tab.table.item(0, 6).text())
+        self.assertEqual(self.tab.count.text(), "1 favorite")
+        # Opening the view refreshes stock and price from LCSC
+        refreshed = {"code": 200, "result": {**PRODUCT["result"], "stockNumber": 42,
+                     "productPriceList": [{"ladder": 1, "usdPrice": 0.5}]}}
+        self.finish(self.tab.pending, refreshed)
+
+        self.assertEqual(self.tab.table.item(0, 5).text(), "42")
+        self.assertIn("0.5", self.tab.table.item(0, 6).text())
+        self.assertEqual(self.store.load_favorites()["C6186"].stock, 42)
+        self.assertEqual(self.tab.refresh_queue, [])
+
+        # Typing a new search leaves the favorites view
+        self.tab.try_example("regulator")
+        self.assertEqual(self.tab.view, "search")
+        self.assertEqual(self.tab.table.horizontalHeaderItem(3).text(), "JLC tier")
+
+    def test_browse_categories_shortcuts_are_gone(self):
+        self.assertFalse(hasattr(self.tab, "browse"))
+        self.assertFalse(hasattr(self.tab, "browse_category"))
+        self.assertIn("Type a part number", self.tab.empty_hint.text())
+
+
+class BomTests(unittest.TestCase):
+    def setUp(self):
+        store_dir = TemporaryDirectory()
+        self.addCleanup(store_dir.cleanup)
+        self.store = SearchStore(store_dir.name)
+        self.tab = SearchTab(store=self.store)
+        self.tab.network = Mock()
+        self.tab.network.get.side_effect = lambda request: Mock()
+        self.tab.update_config(Mock(downloads_folder="Watch"))
+
+    def finish(self, reply, payload):
+        reply.error.return_value = QNetworkReply.NetworkError.NoError
+        reply.bytesAvailable.return_value = 1
+        reply.readAll.return_value = json.dumps(payload).encode()
+        reply.finished.connect.call_args.args[0]()
+
+    def add_part(self, query="c6186", quantity=1):
+        self.tab.try_example(query)
+        self.finish(self.tab.pending, PRODUCT)
+        self.tab.quantity_spin.setValue(quantity)
+        self.tab.bom_add_button.click()
+
+    def add_two_from_index(self):
+        self.tab.try_example("regulator")
+        self.finish(self.tab.pending, INDEX)
+        for row, quantity in ((0, 2), (1, 3)):
+            self.tab.table.setCurrentCell(row, 0)
+            self.tab.quantity_spin.setValue(quantity)
+            self.tab.bom_add_button.click()
+        self.tab.cancel_request()
+
+    def open_bom(self):
+        self.tab.bom_button.click()
+        self.assertEqual(self.tab.view, "bom")
+
+    def test_add_to_bom_with_quantity_persists(self):
+        self.add_part(quantity=25)
+
+        self.assertIn("C6186", self.tab.bom)
+        self.assertEqual(self.tab.bom["C6186"].quantity, 25)
+        self.assertEqual(self.tab.bom["C6186"].stock, 1250)
+        self.assertEqual(self.tab.bom_button.text(), "BOM (1)")
+        self.assertEqual(self.tab.bom_add_button.text(), "Update BOM (×25)")
+        saved = self.store.load_bom()
+        self.assertEqual(saved["C6186"].quantity, 25)
+        self.assertTrue(saved["C6186"].selected)
+
+    def test_add_to_bom_again_updates_quantity(self):
+        self.add_part(quantity=5)
+        self.tab.quantity_spin.setValue(12)
+        self.tab.bom_add_button.click()
+
+        self.assertEqual(len(self.tab.bom), 1)
+        self.assertEqual(self.tab.bom["C6186"].quantity, 12)
+        self.assertEqual(self.store.load_bom()["C6186"].quantity, 12)
+
+    def test_bom_view_checkboxes_and_quantity_edits_persist(self):
+        self.add_two_from_index()
+        self.open_bom()
+
+        self.assertEqual(self.tab.table.rowCount(), 2)
+        self.assertEqual(self.tab.count.text(), "BOM  ·  2 parts  ·  5 pcs")
+        self.assertFalse(self.tab.bom_bar.isHidden())
+        self.assertEqual(self.tab.table.item(0, 0).checkState(), Qt.CheckState.Checked)
+
+        first = self.tab.table.item(0, 1).text()
+        self.tab.table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
+        self.assertFalse(self.store.load_bom()[first].selected)
+        self.assertEqual(self.tab.bom_summary.text(), "2 lines  ·  5 pcs  ·  1 selected")
+
+        self.tab.table.cellWidget(0, 3).setValue(7)
+        self.assertEqual(self.store.load_bom()[first].quantity, 7)
+        self.assertEqual(self.tab.count.text(), "BOM  ·  2 parts  ·  10 pcs")
+
+    def test_bom_select_all_and_delete_selected(self):
+        self.add_two_from_index()
+        self.open_bom()
+
+        self.tab.bom_select_all.setChecked(False)
+        self.assertFalse(any(record.selected for record in self.tab.bom.values()))
+        self.assertFalse(self.tab.download_button.isEnabled())
+        self.assertFalse(self.tab.bom_delete_button.isEnabled())
+
+        self.tab.bom_select_all.setChecked(True)
+        self.assertTrue(all(record.selected for record in self.tab.bom.values()))
+        self.assertTrue(self.tab.download_button.isEnabled())
+
+        # Untick one line, then delete only the ticked line
+        self.tab.table.item(1, 0).setCheckState(Qt.CheckState.Unchecked)
+        kept = self.tab.table.item(1, 1).text()
+        self.tab.bom_delete_button.click()
+
+        self.assertEqual(list(self.tab.bom), [kept])
+        self.assertEqual(self.tab.table.rowCount(), 1)
+        self.assertEqual(self.tab.bom_button.text(), "BOM (1)")
+        self.assertEqual(list(self.store.load_bom()), [kept])
+
+        # Deleting the last line keeps the BOM view open on the empty state
+        self.assertFalse(self.tab.bom_delete_button.isEnabled())
+        self.tab.bom_select_all.setChecked(True)
+        self.tab.bom_delete_button.click()
+        self.assertEqual(self.tab.bom, {})
+        self.assertEqual(self.tab.view, "bom")
+        self.assertIn("BOM is empty", self.tab.message.text())
+        self.assertTrue(self.tab.bom_csv_import_button.isEnabled())
+        self.assertFalse(self.tab.bom_export_button.isEnabled())
+        self.assertFalse(self.tab.bom_bar.isHidden())
+
+    def test_bom_import_selected_downloads_only_ticked_lines(self):
+        self.add_two_from_index()
+        self.open_bom()
+        self.tab.table.item(1, 0).setCheckState(Qt.CheckState.Unchecked)
+        first = self.tab.table.item(0, 1).text()
+        emitted = []
+        self.tab.importRequested.connect(emitted.append)
+
+        with patch("component_importer.gui_search_tab.download_kicad_zip",
+                   side_effect=lambda code, folder: (f"{folder}/{code}.zip", True)) as download:
+            self.tab.download_button.click()
+            for _ in range(200):
+                QTest.qWait(10)
+                if self.tab.import_batch is None:
+                    break
+            download.assert_called_once_with(first, "Watch")
+
+        self.assertEqual(emitted, [f"Watch/{first}.zip"])
+        self.assertEqual(self.tab.download_status.text(),
+                         "Imported all 1 BOM parts into your library.")
+        self.assertTrue(self.tab.download_button.isEnabled())
+
+    def test_bom_import_reports_a_failed_download_and_continues(self):
+        self.add_two_from_index()
+        self.open_bom()
+        codes = [self.tab.table.item(row, 1).text() for row in range(2)]
+        emitted = []
+        self.tab.importRequested.connect(emitted.append)
+
+        def fake_download(code, folder):
+            if code == codes[0]:
+                raise RuntimeError("easyeda2kicad missing")
+            return f"{folder}/{code}.zip", False
+
+        with patch("component_importer.gui_search_tab.download_kicad_zip", side_effect=fake_download):
+            self.tab.download_button.click()
+            for _ in range(200):
+                QTest.qWait(10)
+                if self.tab.import_batch is None:
+                    break
+
+        self.assertEqual(emitted, [f"Watch/{codes[1]}.zip"])
+        self.assertEqual(self.tab.download_status.text(),
+                         f"Imported 1 of 2 BOM parts. Failed: {codes[0]}.")
+
+    def test_bom_view_refreshes_stock_and_price(self):
+        self.add_part(quantity=3)
+        self.open_bom()
+        refreshed = {"code": 200, "result": {**PRODUCT["result"], "stockNumber": 77,
+                     "productPriceList": [{"ladder": 1, "usdPrice": 0.42}]}}
+
+        self.finish(self.tab.pending, refreshed)
+
+        self.assertEqual(self.tab.table.item(0, 5).text(), "77")
+        self.assertIn("0.42", self.tab.table.item(0, 6).text())
+        self.assertEqual(self.store.load_bom()["C6186"].stock, 77)
+        self.assertEqual(self.tab.refresh_queue, [])
+
+    def test_favorites_view_shows_bom_column_and_removes_from_bom(self):
+        self.add_part(quantity=25)
+        self.tab.favorite_button.click()  # pin the same part
+        self.tab.favorites_button.click()
+
+        self.assertEqual(self.tab.view, "favorites")
+        self.assertFalse(self.tab.table.isColumnHidden(3))
+        self.assertEqual(self.tab.table.horizontalHeaderItem(3).text(), "BOM")
+        self.assertEqual(self.tab.table.item(0, 3).text(), "×25")
+        self.assertFalse(self.tab.remove_bom_button.isHidden())
+
+        self.tab.remove_bom_button.click()
+
+        self.assertEqual(self.tab.bom, {})
+        self.assertEqual(self.store.load_bom(), {})
+        self.assertEqual(self.tab.bom_button.text(), "BOM (0)")
+        self.assertEqual(self.tab.table.item(0, 3).text(), "—")
+        self.assertTrue(self.tab.remove_bom_button.isHidden())
+        self.assertEqual(self.tab.bom_add_button.text(), "Add to BOM")
+
+    def test_remove_from_bom_button_only_shows_for_bom_parts(self):
+        self.add_part(quantity=3)
+        self.assertFalse(self.tab.remove_bom_button.isHidden())
+
+        self.tab.remove_bom_button.click()
+        self.assertNotIn("C6186", self.tab.bom)
+        self.assertTrue(self.tab.remove_bom_button.isHidden())
+        self.assertEqual(self.tab.bom_button.text(), "BOM (0)")
+
+        # The same button also works on a BOM row without leaving the BOM view
+        self.tab.bom_add_button.click()
+        self.tab.bom_button.click()
+        self.assertEqual(self.tab.view, "bom")
+        self.tab.remove_bom_button.click()
+        self.assertEqual(self.tab.bom, {})
+        self.assertIn("BOM is empty", self.tab.message.text())
+        self.assertEqual(self.tab.view, "bom")
+
+    def test_favorites_primary_button_follows_ticks(self):
+        self.add_part(quantity=1)  # also the selected part
+        self.tab.favorite_button.click()
+        self.tab.favorites_button.click()
+        self.assertEqual(self.tab.view, "favorites")
+        self.assertFalse(self.tab.favorites_bar.isHidden())
+        self.assertEqual(self.tab.favorites_summary.text(), "1 favorite  ·  1 selected")
+        self.assertEqual(self.tab.download_button.text(), "Import selected to KiCad")
+        self.assertTrue(self.tab.download_button.isEnabled())
+        self.assertEqual(self.tab.table.item(0, 0).checkState(), Qt.CheckState.Checked)
+
+        self.tab.favorites_select_all.setChecked(False)
+        self.assertFalse(self.store.load_favorites()["C6186"].selected)
+        self.assertEqual(self.tab.favorites_summary.text(), "1 favorite  ·  0 selected")
+        self.assertEqual(self.tab.download_button.text(), "Import to KiCad")
+        self.assertFalse(self.tab.download_button.isEnabled())
+
+        self.tab.table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+        self.assertTrue(self.store.load_favorites()["C6186"].selected)
+        self.assertEqual(self.tab.download_button.text(), "Import selected to KiCad")
+        self.assertTrue(self.tab.download_button.isEnabled())
+
+    def test_favorites_import_selected_downloads_only_ticked(self):
+        self.add_part(quantity=1)
+        self.tab.favorite_button.click()  # C6186 is now pinned
+        self.tab.try_example("C999")
+        self.finish(self.tab.pending, self.product_for("C999", [(1, 0.5)]))
+        self.tab.favorite_button.click()  # second pinned part
+        self.assertEqual(len(self.tab.favorites), 2)
+
+        self.tab.favorites_button.click()
+        self.assertEqual(self.tab.table.rowCount(), 2)
+        self.assertEqual(self.tab.favorites_summary.text(), "2 favorites  ·  2 selected")
+        first = self.tab.table.item(0, 1).text()
+        self.tab.table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
+        emitted = []
+        self.tab.importRequested.connect(emitted.append)
+
+        with patch("component_importer.gui_search_tab.download_kicad_zip",
+                   side_effect=lambda code, folder: (f"{folder}/{code}.zip", True)) as download:
+            self.tab.download_button.click()
+            for _ in range(200):
+                QTest.qWait(10)
+                if self.tab.import_batch is None:
+                    break
+
+        other = "C999" if first == "C6186" else "C6186"
+        download.assert_called_once_with(other, "Watch")
+        self.assertEqual(emitted, [f"Watch/{other}.zip"])
+        self.assertEqual(self.tab.download_status.text(),
+                         "Imported all 1 favorite parts into your library.")
+        self.assertTrue(self.tab.download_button.isEnabled())
+
+    def test_favorite_ticks_persist_between_sessions(self):
+        self.add_part(quantity=1)
+        self.tab.favorite_button.click()
+        self.tab.favorites_button.click()
+        self.tab.favorites_select_all.setChecked(False)
+
+        reloaded = SearchTab(store=self.store)
+        reloaded.network = Mock()
+        reloaded.network.get.side_effect = lambda request: Mock()
+        self.assertFalse(reloaded.favorites["C6186"].selected)
+        reloaded.favorites_button.click()
+        self.assertEqual(reloaded.download_button.text(), "Import to KiCad")
+        self.assertFalse(reloaded.download_button.isEnabled())
+
+    def test_view_switcher_tracks_the_view_and_restores_results(self):
+        self.add_part(quantity=4)
+        self.tab.favorite_button.click()
+        self.assertTrue(self.tab.search_view_button.isChecked())
+
+        self.tab.search_view_button.click()  # re-runs the last query
+        self.finish(self.tab.pending, PRODUCT)
+        self.assertEqual(self.tab.table.item(0, 1).text(), "C6186")
+
+        self.tab.favorites_button.click()
+        self.assertTrue(self.tab.favorites_button.isChecked())
+        self.assertFalse(self.tab.search_view_button.isChecked())
+        self.assertEqual(self.tab.view, "favorites")
+
+        self.tab.bom_button.click()
+        self.assertTrue(self.tab.bom_button.isChecked())
+        self.assertFalse(self.tab.favorites_button.isChecked())
+        self.assertEqual(self.tab.view, "bom")
+
+        self.tab.search_view_button.click()
+        self.assertTrue(self.tab.search_view_button.isChecked())
+        self.assertFalse(self.tab.bom_button.isChecked())
+        self.assertEqual(self.tab.view, "search")
+        self.assertEqual(self.tab.query_edit.text(), "c6186")
+        self.finish(self.tab.pending, PRODUCT)
+        self.assertEqual(self.tab.table.rowCount(), 1)
+        self.assertEqual(self.tab.table.item(0, 1).text(), "C6186")
+
+    @staticmethod
+    def product_for(code, ladder):
+        return {"code": 200, "result": {
+            "productCode": code, "productModel": "MPN", "encapStandard": "SOT-23",
+            "stockNumber": 10,
+            "productPriceList": [{"ladder": qty, "usdPrice": price} for qty, price in ladder],
+        }}
+
+    def test_bom_total_follows_the_lcsc_price_break_of_the_quantity(self):
+        self.add_part(quantity=5)  # ladder: 5+ = 0.2032, 50+ = 0.1574
+        self.open_bom()
+
+        self.assertEqual(self.tab.table.item(0, 6).text(), "$0.2032")
+        self.assertEqual(self.tab.bom_total_label.text(), "Total BOM cost  ≈  $1.02")
+        self.assertEqual(self.store.load_bom()["C6186"].prices,
+                         [(5, 0.2032), (50, 0.1574)])
+
+        # Crossing the 50+ break lowers the unit price and the total
+        self.tab.table.cellWidget(0, 3).setValue(60)
+        self.assertEqual(self.tab.table.item(0, 6).text(), "$0.1574")
+        self.assertEqual(self.tab.bom_total_label.text(), "Total BOM cost  ≈  $9.44")
+
+        # A quantity below the first break uses the first break
+        self.tab.table.cellWidget(0, 3).setValue(2)
+        self.assertEqual(self.tab.table.item(0, 6).text(), "$0.2032")
+        self.assertEqual(self.tab.bom_total_label.text(), "Total BOM cost  ≈  $0.41")
+
+    def test_bom_total_counts_only_priced_lines_and_ignores_ticks(self):
+        self.add_two_from_index()
+        self.open_bom()
+        self.assertEqual(self.tab.bom_total_label.text(), "Total BOM cost  ≈  $0.00  (2 unpriced)")
+        codes = [self.tab.table.item(row, 1).text() for row in range(2)]
+
+        self.finish(self.tab.pending, self.product_for(codes[0], [(1, 0.5)]))
+        self.finish(self.tab.pending, self.product_for(codes[1], [(1, 0.25)]))
+
+        # 2 pcs × 0.50 + 3 pcs × 0.25
+        self.assertEqual(self.tab.bom_total_label.text(), "Total BOM cost  ≈  $1.75")
+
+        self.tab.bom_select_all.setChecked(False)
+        self.assertEqual(self.tab.bom_total_label.text(), "Total BOM cost  ≈  $1.75")
+        self.assertEqual(self.tab.bom_delete_button.isEnabled(), False)
+
+    def test_primary_button_follows_bom_ticks(self):
+        self.add_two_from_index()
+        # Outside the BOM view the blue button is the usual single-part import
+        self.tab.reset_search()
+        self.assertEqual(self.tab.download_button.text(), "Import to KiCad")
+        self.assertFalse(self.tab.download_button.isEnabled())
+
+        self.open_bom()
+        self.assertEqual(self.tab.download_button.text(), "Import selected to KiCad")
+        self.assertTrue(self.tab.download_button.isEnabled())
+
+        self.tab.bom_select_all.setChecked(False)
+        self.assertEqual(self.tab.download_button.text(), "Import to KiCad")
+        self.assertFalse(self.tab.download_button.isEnabled())
+
+        self.tab.table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+        self.assertEqual(self.tab.download_button.text(), "Import selected to KiCad")
+        self.assertTrue(self.tab.download_button.isEnabled())
+
+        # Leaving the BOM view restores the normal single-part button
+        self.tab.reset_search()
+        self.assertEqual(self.tab.download_button.text(), "Import to KiCad")
+        self.assertFalse(self.tab.download_button.isEnabled())
+
+    def test_import_csv_adds_and_updates_lines(self):
+        self.add_part(quantity=3)
+        csv_path = self.store.directory / "jlc_bom.csv"
+        csv_path.write_text(
+            "Comment,Designator,Footprint,LCSC Part #,Quantity\n"
+            "AMS1117-3.3,U1,SOT-223,C6186,12\n"
+            "Another,U2,SOT-89,C123,5\n"
+            "not a part,U3,0402,bad,4\n",
+            encoding="utf-8",
+        )
+        with patch("component_importer.gui_search_tab.QFileDialog.getOpenFileName",
+                   return_value=(str(csv_path), "CSV files (*.csv)")):
+            self.tab.bom_csv_import_button.click()
+
+        self.assertEqual(set(self.tab.bom), {"C6186", "C123"})
+        self.assertEqual(self.tab.bom["C6186"].quantity, 12)
+        self.assertEqual(self.tab.bom["C6186"].stock, 1250)  # cached LCSC data kept
+        self.assertEqual(self.tab.bom["C123"].quantity, 5)
+        self.assertEqual(self.tab.bom["C123"].mpn, "Another")
+        self.assertEqual(self.tab.bom["C123"].package, "SOT-89")
+        self.assertEqual(self.tab.bom_button.text(), "BOM (2)")
+        self.assertEqual(self.tab.view, "bom")
+        self.assertEqual(self.tab.table.rowCount(), 2)
+        self.assertEqual(self.tab.download_status.text(),
+                         "Imported 2 BOM lines (1 added, 1 updated), 1 skipped.")
+        self.assertEqual(set(self.store.load_bom()), {"C6186", "C123"})
+
+    def test_download_progress_and_failure_reach_the_log(self):
+        self.tab.try_example("c6186")
+        self.finish(self.tab.pending, PRODUCT)
+        emitted = []
+        self.tab.logMessage.connect(emitted.append)
+        with patch("component_importer.gui_search_tab.download_kicad_zip",
+                   return_value=("Watch/C6186.zip", False)):
+            self.tab.download_button.click()
+            for _ in range(150):
+                QTest.qWait(10)
+                if self.tab.download is None:
+                    break
+        self.assertEqual(emitted[0], "Downloading C6186 from EasyEDA…")
+        self.assertIn("Saved C6186.zip to Watch.", emitted[1])
+
+        emitted.clear()
+        with patch("component_importer.gui_search_tab.download_kicad_zip",
+                   side_effect=RuntimeError("EasyEDA is limiting requests from this computer (HTTP 403).")):
+            self.tab.download_button.click()
+            for _ in range(150):
+                QTest.qWait(10)
+                if self.tab.download is None:
+                    break
+        self.assertEqual(emitted, [
+            "Downloading C6186 from EasyEDA…",
+            "Download failed for C6186. EasyEDA is limiting requests from this computer (HTTP 403).",
+        ])
+        self.assertIn("Download failed for C6186", self.tab.download_status.text())
+
+    def test_import_csv_without_codes_reports_it(self):
+        csv_path = self.store.directory / "nothing.csv"
+        csv_path.write_text("Quantity,Description\n5,Resistor\n", encoding="utf-8")
+        with patch("component_importer.gui_search_tab.QFileDialog.getOpenFileName",
+                   return_value=(str(csv_path), "CSV files (*.csv)")):
+            self.tab.import_bom()
+
+        self.assertEqual(self.tab.bom, {})
+        self.assertIn("No LCSC part numbers", self.tab.download_status.text())
+
+    def test_export_csv_writes_prices_and_reads_back(self):
+        self.add_part(quantity=5)  # unit 0.2032, line total 1.016
+        self.open_bom()
+        target = self.store.directory / "out"
+        with patch("component_importer.gui_search_tab.QFileDialog.getSaveFileName",
+                   return_value=(str(target), "CSV files (*.csv)")):
+            self.tab.bom_export_button.click()
+
+        saved = target.with_suffix(".csv")
+        self.assertTrue(saved.exists())
+        self.assertIn("Exported 1 BOM line", self.tab.download_status.text())
+        lines = saved.read_text(encoding="utf-8-sig").splitlines()
+        self.assertEqual(lines[0].split(",")[:5],
+                         ["Quantity", "LCSC", "MPN", "Package", "Description"])
+        cells = lines[1].split(",")
+        self.assertEqual(cells[0], "5")
+        self.assertEqual(cells[1], "C6186")
+        self.assertEqual(cells[5], "0.2032")
+        self.assertEqual(cells[6], "1.016")
+        rows, skipped = read_bom_csv(saved)
+        self.assertEqual([(row.code, row.quantity) for row in rows], [("C6186", 5)])
+        self.assertEqual(skipped, 0)
+
+
+class BomIoTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def write(self, name, text):
+        path = os.path.join(self.folder, name)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return path
+
+    def test_reads_headerless_code_and_quantity_rows(self):
+        path = self.write("plain.csv", "C6186,10\nc123,2\n")
+        rows, skipped = read_bom_csv(path)
+        self.assertEqual([(row.code, row.quantity) for row in rows],
+                         [("C6186", 10), ("C123", 2)])
+        self.assertEqual(skipped, 0)
+
+    def test_duplicate_codes_add_their_quantities(self):
+        path = self.write("dupes.csv", "LCSC,Quantity\nC6186,10\nC6186,5\n")
+        rows, _ = read_bom_csv(path)
+        self.assertEqual([(row.code, row.quantity) for row in rows], [("C6186", 15)])
+
+    def test_semicolon_and_tab_delimiters_are_detected(self):
+        semicolon = self.write("semi.csv", "LCSC;Quantity;Description\nC1;7;10k 1%\n")
+        tabbed = self.write("tab.csv", "LCSC\tQty\tDescription\nC2\t9\t100nF\n")
+        self.assertEqual([(r.code, r.quantity) for r in read_bom_csv(semicolon)[0]], [("C1", 7)])
+        self.assertEqual([(r.code, r.quantity) for r in read_bom_csv(tabbed)[0]], [("C2", 9)])
+
+    def test_invalid_rows_are_counted_as_skipped(self):
+        path = self.write("mixed.csv", "LCSC,Qty\nC1,2\nnope,3\n,4\nC2,x\n")
+        rows, skipped = read_bom_csv(path)
+        self.assertEqual([(r.code, r.quantity) for r in rows], [("C1", 2), ("C2", 1)])
+        self.assertEqual(skipped, 2)
+
+    def test_export_quotes_descriptions_with_commas(self):
+        items = {"C1": BomItem(code="C1", mpn="MPN1", package="0603",
+                               description='10kΩ, 1%, "thick" film',
+                               quantity=3, stock=120, price="0.01")}
+        path = os.path.join(self.folder, "out.csv")
+        from decimal import Decimal
+        lines = export_bom_csv(items, path, lambda record: Decimal("0.01"))
+        self.assertEqual(lines, 1)
+        rows, skipped = read_bom_csv(path)
+        self.assertEqual(rows[0].description, '10kΩ, 1%, "thick" film')
+        self.assertEqual(rows[0].quantity, 3)
+        self.assertEqual(skipped, 0)

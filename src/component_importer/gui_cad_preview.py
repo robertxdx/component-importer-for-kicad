@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 from xml.etree import ElementTree as ET
 
 from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QThreadPool, QTimer, QUrl, pyqtSignal
@@ -178,9 +179,16 @@ class PreviewStrip(QWidget):
         self.code = ""
         self.units = []
         self.mesh = None
+        self.cache = {}        # code -> {"svgs": bytes, "components": bytes}
+        self.model_cache = {}  # code -> (mesh, image)
+        self.last_fetch = 0.0
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.fetch)
+        self.model_timer = QTimer(self)
+        self.model_timer.setSingleShot(True)
+        self.model_timer.setInterval(900)
+        self.model_timer.timeout.connect(self.fetch_model)
         self.symbol = PreviewTile("Symbol", "#ffffff")
         self.footprint = PreviewTile("Footprint", "#172537")
         self.model = PreviewTile("3D model", "#f4f7fb")
@@ -195,6 +203,7 @@ class PreviewStrip(QWidget):
         if code == self.code:
             return
         self.timer.stop()
+        self.model_timer.stop()
         self.task = None
         self.code, self.units, self.mesh = code, [], None
         for reply in list(self.replies):
@@ -202,15 +211,56 @@ class PreviewStrip(QWidget):
             reply.abort()
         for tile in self.tiles:
             tile.set_asset(None, "Loading…" if code else "No selection")
-        if code:
-            self.timer.start(350)
+        if not code:
+            return
+        cached = self.cache.get(code)
+        if cached:
+            # Revisited parts cost no EasyEDA requests
+            self.set_drawings(cached["svgs"])
+            if code in self.model_cache:
+                self.mesh, image = self.model_cache[code]
+                self.model.set_asset(image)
+            elif cached.get("components") is not None:
+                self.find_model(cached["components"])
+            else:
+                self.model_timer.start()
+            return
+        self.timer.start(350)
 
     def fetch(self):
         if not re.fullmatch(r"C[0-9]{1,12}", self.code):
             return
+        # EasyEDA rate-limits bursts of API calls, so keep request starts apart
+        wait = 0.6 - (time.monotonic() - self.last_fetch)
+        if wait > 0:
+            self.timer.start(int(wait * 1000) + 1)
+            return
+        self.last_fetch = time.monotonic()
         product = f"https://easyeda.com/api/products/{self.code}"
-        self.get(product + "/svgs", self.set_drawings, 3_000_000)
-        self.get(product + "/components", self.find_model, 4_000_000)
+        self.get(product + "/svgs", self.receive_drawings, 3_000_000)
+
+    def receive_drawings(self, data):
+        if data:
+            self.cache.setdefault(self.code, {})["svgs"] = data
+        self.set_drawings(data)
+        # Ask for the 3D model only after the row stays selected for a moment,
+        # so skimming through results costs one request per part
+        self.model_timer.start()
+
+    def fetch_model(self):
+        if not re.fullmatch(r"C[0-9]{1,12}", self.code) or self.code in self.model_cache:
+            return
+        cached = self.cache.get(self.code, {})
+        if cached.get("components") is not None:
+            self.find_model(cached["components"])
+            return
+        product = f"https://easyeda.com/api/products/{self.code}"
+        self.get(product + "/components", self.receive_model, 4_000_000)
+
+    def receive_model(self, data):
+        if data:
+            self.cache.setdefault(self.code, {})["components"] = data
+        self.find_model(data)
 
     def get(self, url, callback, limit):
         request = QNetworkRequest(QUrl(url))
@@ -279,6 +329,7 @@ class PreviewStrip(QWidget):
             self.task = None
             self.mesh = mesh
             self.model.set_asset(image)
+            self.model_cache[self.code] = (mesh, image)
 
     def enlarge(self, tile):
         dialog = QDialog(self)

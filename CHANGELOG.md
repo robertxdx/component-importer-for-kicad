@@ -11,6 +11,36 @@
 - Added safer system tray fallback for Linux desktops without tray support.
 - Added case-insensitive ZIP discovery for Linux filesystems.
 - Added login startup wording and minimized-to-tray startup behavior.
+- Search tab: **JLC tier** column marking JLCPCB Basic / Preferred parts,
+  plus **Basic / Preferred** and **In JLC stock** filters above the table.
+- Search tab: value ranges (`100nF 16V+`, `cap <=10V`, `10k..100kΩ`),
+  metric package codes (`1608` = `0603`) and a
+  recent-search history in the search box.
+- Search tab: favourite parts (starred in results) with a **Favorites**
+  view that refreshes their LCSC stock and starting price.
+- Search tab: **BOM** — add parts with a quantity, tick lines to import or
+  delete selected lines, edit quantities in the table; saved between sessions
+  and refreshed from LCSC like Favorites. Shows a large **Total BOM cost** line
+  under the search box using the LCSC price break for each line's quantity, and can export or
+  import the BOM as a CSV file. The blue button reads **Import selected to
+  KiCad** and imports the ticked BOM lines (disabled while nothing is ticked).
+- Search tab: removed the category browsing page and **Browse categories**
+  button; type a category name or specifications instead.
+- Search tab layout reworked: **Search / Favorites / BOM** view tabs under the
+  search box, a tidier toolbar and details card, and a **BOM** column with
+  **Remove from BOM** in the Favorites view.
+- Favorites view: tick boxes and **Select all** like the BOM, and the blue
+  button imports the ticked favorites (**Import selected to KiCad**, disabled
+  while nothing is ticked); ticks are saved between sessions.
+- Search tab moved right after Configuration in the tab bar.
+- **Import to KiCad** now imports the downloaded ZIP straight away,
+  whether or not auto-import is enabled; the folder watcher ignores the
+  app's own download. Manual Import is only for manually downloaded ZIPs.
+- Search downloads, CSV import/export and batch import results are written to
+  the **Activity log**, and a failed download opens the log with the reason.
+- EasyEDA rate limiting (HTTP 403 after a burst of API calls) is retried twice
+  with a pause before reporting; previews are cached, spaced out and fetch the
+  3D model only after a short dwell so skimming results makes fewer requests.
 
 ### Fixed
 
