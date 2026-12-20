@@ -5,15 +5,101 @@ from pathlib import Path
 import re
 
 
-# Regex pattern used to find KiCad footprint model paths
-# It matches lines like:
-# (model "some/path/model.step"
-# or:
-# (model some/path/model.step
-MODEL_BLOCK_PATTERN = re.compile(
-    r'\(model\s+"?([^"\s\)]+)"?',
-    re.IGNORECASE
-)
+# Import byte-preserving read and atomic write helpers
+from component_importer.file_io import read_text_preserve
+from component_importer.file_io import write_text_atomic
+
+# Minimum match score required before an unrelated imported model is attached.
+# A single-footprint / single-model package is always paired, so the score
+# floor only applies when there is more than one candidate to confuse.
+MIN_MODEL_MATCH_SCORE = 20
+
+
+# Find every (model ...) block in footprint text, including quoted paths with spaces
+def find_model_blocks(content: str) -> list[dict]:
+    blocks = []
+    length = len(content)
+
+    for match in re.finditer(r"\(model\b", content, re.IGNORECASE):
+        open_index = match.start()
+
+        # Read the path token that follows the word "model"
+        index = match.end()
+
+        while index < length and content[index] in " \t\r\n":
+            index += 1
+
+        if index >= length:
+            continue
+
+        path_start = index
+
+        if content[index] == '"':
+            index += 1
+
+            while index < length:
+                if content[index] == "\\":
+                    index += 2
+                    continue
+
+                if content[index] == '"':
+                    break
+
+                index += 1
+
+            if index >= length:
+                continue
+
+            path_end = index + 1
+        else:
+            while index < length and content[index] not in " \t\r\n)":
+                index += 1
+
+            path_end = index
+
+        # Find the closing parenthesis of the whole model block
+        depth = 0
+        in_quote = False
+        scan = open_index
+        end_index = None
+
+        while scan < length:
+            char = content[scan]
+
+            if in_quote:
+                if char == "\\":
+                    scan += 2
+                    continue
+
+                if char == '"':
+                    in_quote = False
+            elif char == '"':
+                in_quote = True
+            elif char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+
+                if depth == 0:
+                    end_index = scan + 1
+                    break
+
+            scan += 1
+
+        if end_index is None:
+            continue
+
+        blocks.append(
+            {
+                "start": open_index,
+                "end": end_index,
+                "path_start": path_start,
+                "path_end": path_end,
+                "path": content[path_start:path_end].strip('"'),
+            }
+        )
+
+    return blocks
 
 
 # Normalize names so we can compare footprint names and 3D model names more reliably
@@ -116,6 +202,7 @@ def score_model_match(footprint_path: str | Path, model_path: str | Path) -> int
 def find_best_matching_model(
     footprint_path: str | Path,
     model_files: list[str | Path],
+    minimum_score: int = 0,
 ) -> Path | None:
     # Return None if no model files exist
     if not model_files:
@@ -134,6 +221,10 @@ def find_best_matching_model(
     # Get best model
     best_model = ranked_models[0]
 
+    # Refuse to attach an unrelated model when a score floor is requested
+    if score_model_match(footprint_path, best_model) < minimum_score:
+        return None
+
     # Return best matching model
     return best_model
 
@@ -148,10 +239,10 @@ def find_3d_models_in_footprint(footprint_path: str | Path) -> list[str]:
         raise FileNotFoundError(f"Footprint file not found: {footprint_path.resolve()}")
 
     # Read footprint text
-    content = footprint_path.read_text(encoding="utf-8", errors="ignore")
+    content = read_text_preserve(footprint_path)
 
     # Return all detected model paths
-    return MODEL_BLOCK_PATTERN.findall(content)
+    return [block["path"] for block in find_model_blocks(content)]
 
 
 # Replace or add the 3D model path in one KiCad footprint
@@ -160,6 +251,7 @@ def replace_3d_model_paths(
     model_filename: str,
     project_relative_model_dir: str = "libraries/3dmodels",
     model_path_prefix: str | None = None,
+    available_models: list[str] | None = None,
 ) -> bool:
     # Convert input to a Path object
     footprint_path = Path(footprint_path)
@@ -168,17 +260,26 @@ def replace_3d_model_paths(
     if not footprint_path.exists():
         raise FileNotFoundError(f"Footprint file not found: {footprint_path.resolve()}")
 
-    # Read footprint text
-    content = footprint_path.read_text(encoding="utf-8", errors="ignore")
+    # Read footprint text without losing existing bytes
+    content = read_text_preserve(footprint_path)
 
-    # Project libraries use KIPRJMOD; global libraries use an absolute prefix.
-    if model_path_prefix is None:
-        new_model_path = f"${{KIPRJMOD}}/{project_relative_model_dir}/{model_filename}"
-    else:
-        new_model_path = f"{model_path_prefix.rstrip('/')}/{model_filename}"
+    # Build a KiCad-safe path (always forward slashes, never a backslash sequence)
+    def build_model_path(model_name: str) -> str:
+        if model_path_prefix is None:
+            built_path = f"${{KIPRJMOD}}/{project_relative_model_dir}/{model_name}"
+        else:
+            prefix = model_path_prefix.replace("\\", "/").rstrip("/")
+            built_path = f"{prefix}/{model_name}"
+
+        return built_path.replace("\\", "/")
+
+    # Locate existing 3D model blocks
+    model_blocks = find_model_blocks(content)
 
     # If the footprint has no 3D model block, add one before the final closing parenthesis
-    if "(model " not in content:
+    if not model_blocks:
+        new_model_path = build_model_path(model_filename)
+
         # Create a default KiCad 3D model block
         model_block = f'''
   (model "{new_model_path}"
@@ -198,17 +299,47 @@ def replace_3d_model_paths(
         # Insert the model block before the final closing parenthesis
         updated_content = content[:insert_position] + model_block + content[insert_position:]
 
-    # If a 3D model block already exists, replace only the model path
+    # Rewrite the path token inside each existing model block
     else:
-        updated_content = re.sub(
-            r'\(model\s+"?([^"\s\)]+)"?',
-            f'(model "{new_model_path}"',
-            content,
-            flags=re.IGNORECASE,
-        )
+        # Pair each existing model with an imported model of the same format when possible
+        models_by_suffix = {}
 
-    # Write the updated footprint back to disk
-    footprint_path.write_text(updated_content, encoding="utf-8")
+        for available_model in (available_models or [model_filename]):
+            available_model_name = Path(available_model).name
+            models_by_suffix.setdefault(Path(available_model_name).suffix.lower(), available_model_name)
+
+        # Collect in-place path replacements and duplicate block removals
+        edits = []
+        used_models = set()
+
+        for model_block in model_blocks:
+            suffix = Path(model_block["path"]).suffix.lower()
+            chosen_model = models_by_suffix.get(suffix, model_filename)
+
+            # A footprint only needs one block per model: drop exact duplicates
+            if chosen_model in used_models:
+                edits.append((model_block["start"], model_block["end"], ""))
+                continue
+
+            used_models.add(chosen_model)
+            new_model_path = build_model_path(chosen_model)
+            edits.append(
+                (
+                    model_block["path_start"],
+                    model_block["path_end"],
+                    f'"{new_model_path}"',
+                )
+            )
+
+        # Apply edits from the end of the file so earlier offsets stay valid
+        updated_content = content
+
+        for start, end, replacement in sorted(edits, key=lambda edit: edit[0], reverse=True):
+            updated_content = updated_content[:start] + replacement + updated_content[end:]
+
+    # Write the updated footprint back to disk atomically
+    if updated_content != content:
+        write_text_atomic(footprint_path, updated_content)
 
     # Return True if the file changed
     return updated_content != content
@@ -233,6 +364,9 @@ def fix_3d_paths_for_imported_footprints(
         result["skipped_footprints"] = [str(path) for path in footprint_files]
         return result
 
+    # Pairing is unambiguous when the package holds exactly one footprint and one model
+    minimum_score = 0 if (len(model_files) == 1 and len(footprint_files) == 1) else MIN_MODEL_MATCH_SCORE
+
     # Loop through every imported footprint file
     for footprint_file in footprint_files:
         # Convert footprint path to Path object
@@ -242,6 +376,7 @@ def fix_3d_paths_for_imported_footprints(
         best_model = find_best_matching_model(
             footprint_path=footprint_file,
             model_files=model_files,
+            minimum_score=minimum_score,
         )
 
         # If no model could be selected, skip this footprint
@@ -257,6 +392,7 @@ def fix_3d_paths_for_imported_footprints(
             footprint_path=footprint_file,
             model_filename=best_model.name,
             model_path_prefix=model_path_prefix,
+            available_models=[Path(model).name for model in model_files],
         )
 
         # Store matching details for debugging and summary display

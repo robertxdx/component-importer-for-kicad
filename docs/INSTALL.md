@@ -12,7 +12,7 @@ KiCadComponentImporter_Setup.exe
 
 2. Run the installer.
 3. Launch **KiCad Component Importer** from the Start menu.
-4. Select your KiCad project folder, downloads/watch folder, and library name in the Configuration tab, then save the configuration once. On later launches the saved configuration is active automatically; save again only after changing those values. The login startup option opens the app minimized to the tray when a system tray is available.
+4. In the Configuration tab, select your KiCad project folder and library name, and set the downloads / watch folder in the Automation card. Changes are saved automatically — there is no Save button. On later launches the saved configuration is active automatically. The login startup option opens the app minimized to the tray when a system tray is available.
 
 ## Linux Bundle
 

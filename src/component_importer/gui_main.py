@@ -1,6 +1,8 @@
 # Import sys for command line args
 import sys
 
+from component_importer.app_version import current_version
+
 # Import QApplication
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtWidgets import QMessageBox
@@ -32,9 +34,15 @@ from component_importer.startup_manager import start_minimized_to_tray_requested
 def run_self_test() -> None:
     # Build stylesheet to verify bundled assets can be resolved
     build_app_stylesheet()
+    build_app_stylesheet(True)
+    current_version()
 
     # Exercise the same config and platform defaults used when the window opens.
-    load_gui_config()
+    try:
+        load_gui_config()
+    except Exception:
+        # An unreadable config file must not fail the packaged smoke test
+        pass
 
 
 # Main entry point
@@ -55,10 +63,8 @@ def main() -> None:
     # Create app
     app = QApplication(qt_args)
     app.setApplicationName(APP_NAME)
+    app.setApplicationVersion(current_version())
     app.setWindowIcon(QIcon(str(runtime_icon_path())))
-
-    # Apply clean white app theme
-    app.setStyleSheet(build_app_stylesheet())
 
     # Keep only one GUI instance running
     instance_lock = SingleInstanceLock()
@@ -81,6 +87,9 @@ def main() -> None:
             window.hide_to_tray(show_message=False)
         else:
             window.show()
+
+        # Asynchronous, including tray launches. The prompt waits for a visible window.
+        window.updates.check()
 
         # Run event loop
         exit_code = app.exec()

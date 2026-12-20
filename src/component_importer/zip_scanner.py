@@ -144,6 +144,24 @@ def detect_asset_type(path: PurePosixPath) -> AssetType:
     return AssetType.UNKNOWN
 
 
+# Ignore archive noise that is never a real CAD asset
+def is_ignored_zip_entry(internal_path: PurePosixPath) -> bool:
+    # macOS resource forks and metadata folders
+    if "__MACOSX" in internal_path.parts:
+        return True
+
+    # AppleDouble / hidden files such as ._PART.kicad_mod and .DS_Store
+    for part in internal_path.parts:
+        if part not in (".", "..") and part.startswith("."):
+            return True
+
+    # Windows thumbnail cache and similar OS metadata
+    if internal_path.name.lower() in {"thumbs.db", "desktop.ini"}:
+        return True
+
+    return False
+
+
 # Scan a CAD ZIP file and return all supported CAD assets found inside it
 def scan_cad_zip(zip_path: str | Path) -> list[CadAsset]:
     # Convert input to a Path object
@@ -178,6 +196,10 @@ def scan_cad_zip(zip_path: str | Path) -> list[CadAsset]:
 
             # Convert the internal ZIP path to a POSIX path for type detection
             raw_internal_path = PurePosixPath(info.filename)
+
+            # Skip archive metadata, resource forks, and hidden files
+            if is_ignored_zip_entry(raw_internal_path):
+                continue
 
             # Detect file type
             asset_type = detect_asset_type(raw_internal_path)

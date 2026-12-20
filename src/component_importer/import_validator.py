@@ -150,6 +150,20 @@ def footprint_filter_matches_available_footprint(
     return False
 
 
+# Check whether a footprint reference is covered by at least one filter pattern
+def footprint_reference_matches_filters(
+    footprint_reference: str,
+    footprint_filters: list[str],
+) -> bool:
+    # Filters may be exact names or wildcard patterns such as Lib:TEST_FP*
+    for footprint_filter in footprint_filters:
+        if fnmatch.fnmatchcase(footprint_reference, footprint_filter):
+            return True
+
+    # Return False if no filter covers the reference
+    return False
+
+
 # Resolve a KiCad model path to a real filesystem path
 def resolve_kicad_model_path(
     project_root: str | Path,
@@ -332,7 +346,7 @@ def validate_one_symbol_block(
             validation=validation,
             category="symbols",
             check="default_footprint_in_filters",
-            passed=footprint_property in footprint_filters,
+            passed=footprint_reference_matches_filters(footprint_property, footprint_filters),
             message=f"{symbol_library.name} / {symbol_name}: default footprint {footprint_property} should be included in ki_fp_filters.",
         )
 

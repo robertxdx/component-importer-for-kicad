@@ -32,6 +32,9 @@ New-Item -ItemType Directory -Force -Path $FinalArtifactRoot | Out-Null
 
 Push-Location $Root
 try {
+    $VersionFile = Join-Path $TempRoot "version.txt"
+    $AppVersion = python (Join-Path $PackageDir "app_version.py") $VersionFile
+    if ($LASTEXITCODE -ne 0) { throw "Could not determine release version" }
     python -m PyInstaller `
         --noconfirm `
         --clean `
@@ -43,6 +46,7 @@ try {
         --specpath $SpecDir `
         --paths $SrcRoot `
         --icon $AppIconPath `
+        --add-data "$VersionFile;." `
         --add-data "$GuiAssetsDir;gui_assets" `
         $EntryPoint
 
@@ -50,7 +54,15 @@ try {
         throw "PyInstaller build did not create $AppName.exe"
     }
 
-    # Second PyInstaller target: the Qt-free command line interface.
+    # Keep the downloader as a separate CLI with its source and license.
+    python -m PyInstaller --noconfirm --clean --console --onedir `
+        --name easyeda2kicad --distpath $SourceDir --workpath $BuildDir `
+        --specpath $SpecDir --collect-all easyeda2kicad --copy-metadata easyeda2kicad `
+        --add-data "$PSScriptRoot\easyeda_cli.py;." `
+        (Join-Path $PSScriptRoot "easyeda_cli.py")
+    if ($LASTEXITCODE -ne 0) { throw "EasyEDA downloader build failed" }
+
+    # The Qt-free command line interface.
     # PyQt6 is excluded so this binary stays small and never pulls in Qt.
     python -m PyInstaller `
         --noconfirm `
@@ -78,6 +90,7 @@ try {
     Move-Item -LiteralPath $CliSourceDir -Destination $CliDestDir
 
     & $InnoCompiler `
+        "/DMyAppVersion=$AppVersion" `
         "/DSourceDir=$SourceDir" `
         "/DOutputDir=$InstallerDir" `
         $InnoScript

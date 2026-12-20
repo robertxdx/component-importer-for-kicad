@@ -47,6 +47,9 @@ from component_importer.symbol_style import normalize_symbol_style
 # Import backup helpers
 from component_importer.backup_helper import get_backup_timestamp, backup_file_if_exists
 
+# Import byte-preserving decode helper
+from component_importer.file_io import decode_text_preserve
+
 
 # Make a string safe to use as a filename across supported platforms
 def safe_filename(name: str, fallback: str = "imported_asset") -> str:
@@ -105,6 +108,30 @@ def build_target_path(
             return numbered_target
 
         # Increment counter
+        counter += 1
+
+
+# Reserve a target path that is not already used by another asset of this import
+def reserve_unique_target(target: Path, used_targets: set[str]) -> Path:
+    # Two ZIP entries can sanitize to the same filename (A.kicad_mod and .A.kicad_mod)
+    key = os.path.normcase(str(target))
+
+    if key not in used_targets:
+        used_targets.add(key)
+        return target
+
+    stem = target.stem
+    suffix = target.suffix
+    counter = 2
+
+    while True:
+        candidate = target.with_name(f"{stem}_{counter}{suffix}")
+        candidate_key = os.path.normcase(str(candidate))
+
+        if candidate_key not in used_targets:
+            used_targets.add(candidate_key)
+            return candidate
+
         counter += 1
 
 
@@ -170,7 +197,7 @@ def get_source_symbol_names(zf: ZipFile, assets: list) -> list[str]:
             continue
 
         with zf.open(asset.original_path.as_posix()) as src:
-            source_content = src.read().decode("utf-8", errors="ignore")
+            source_content = decode_text_preserve(src.read())
 
         symbol_names.extend(get_symbol_names_from_content(source_content))
 
@@ -432,6 +459,9 @@ def import_cad_zip(
 
     # Open ZIP file for extracting selected files
     with ZipFile(zip_path, "r") as zf:
+        # Track targets already written by this import to avoid silent collisions
+        used_targets = set()
+
         # Loop through all detected CAD assets
         for asset in assets:
             # Convert internal ZIP path to POSIX string
@@ -444,7 +474,7 @@ def import_cad_zip(
 
                 # Read source symbol library content from ZIP
                 with zf.open(source_inside_zip) as src:
-                    source_symbol_content = src.read().decode("utf-8", errors="ignore")
+                    source_symbol_content = decode_text_preserve(src.read())
 
                 # Backup selected symbol library before merge
                 if create_backups:
@@ -469,8 +499,9 @@ def import_cad_zip(
                     # Store merge result
                     imported["merged_symbols"].append(merge_result)
 
-                    # Mark selected symbol library as used
-                    selected_symbol_library_used = True
+                    # Only treat the shared library as used when symbols actually merged
+                    if merge_result.get("merged_symbol_names"):
+                        selected_symbol_library_used = True
 
                 # Skip normal extraction because symbol was merged
                 continue
@@ -483,6 +514,7 @@ def import_cad_zip(
                     filename=asset.filename,
                     overwrite_existing=overwrite_existing,
                 )
+                target = reserve_unique_target(target, used_targets)
 
             # 3D models are copied into the project 3dmodels folder
             elif asset.asset_type in [
@@ -496,6 +528,7 @@ def import_cad_zip(
                     filename=asset.filename,
                     overwrite_existing=overwrite_existing,
                 )
+                target = reserve_unique_target(target, used_targets)
 
             # Datasheets are copied into metadata
             elif asset.asset_type == AssetType.DATASHEET:
@@ -505,6 +538,7 @@ def import_cad_zip(
                     filename=asset.filename,
                     overwrite_existing=overwrite_existing,
                 )
+                target = reserve_unique_target(target, used_targets)
 
             # Ignore anything else
             else:

@@ -28,6 +28,29 @@ def initialize_project_libraries(
         footprint_library_name=footprint_library_name,
     )
 
+    # Back up the project library tables before appending entries, matching the
+    # global-library and import paths. Skip the backup when already registered.
+    backup_timestamp = get_backup_timestamp()
+    backups = []
+
+    for table_name, nickname in (
+        ("fp-lib-table", footprint_library_name),
+        ("sym-lib-table", symbol_library_name),
+    ):
+        table_path = project_root / table_name
+
+        if find_library_uri_in_table(table_path, nickname) is not None:
+            continue
+
+        backup_path = backup_file_if_exists(
+            project_root=project_root,
+            target_file=table_path,
+            backup_timestamp=backup_timestamp,
+        )
+
+        if backup_path:
+            backups.append(backup_path)
+
     # Register the empty libraries in KiCad project tables immediately
     table_update = update_kicad_library_tables(
         project_root=project_root,
@@ -41,6 +64,7 @@ def initialize_project_libraries(
         "symbol_library": str(paths["symbol_lib_path"]),
         "footprint_library": str(paths["footprint_lib_dir"]),
         "table_update": table_update,
+        "backups": backups,
     }
 
 

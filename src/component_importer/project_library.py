@@ -1,6 +1,9 @@
 # Import Path for filesystem operations
 from pathlib import Path
 
+# Import glob.escape so library names containing [ ] * ? are matched literally
+from glob import escape as glob_escape
+
 # Import helpers for reusing existing project-local library table entries
 from component_importer.library_table_updater import find_project_library_path_in_table
 from component_importer.library_table_updater import make_library_nickname
@@ -27,7 +30,7 @@ def find_unique_project_library_by_name(
     matches = []
 
     try:
-        candidates = project_root.rglob(library_filename)
+        candidates = project_root.rglob(glob_escape(library_filename))
 
         for candidate in candidates:
             if is_ignored_library_search_path(candidate):

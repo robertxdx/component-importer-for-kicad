@@ -30,6 +30,7 @@ mkdir -p "${FINAL_ARTIFACT_ROOT}" "${SPEC_DIR}"
 
 cd "${ROOT}"
 
+"${PYTHON_BIN}" "${PACKAGE_DIR}/app_version.py" "${TEMP_ROOT}/version.txt"
 "${PYTHON_BIN}" -m PyInstaller \
     --noconfirm \
     --clean \
@@ -41,6 +42,7 @@ cd "${ROOT}"
     --specpath "${SPEC_DIR}" \
     --paths "${SRC_ROOT}" \
     --icon "${APP_ICON_PATH}" \
+    --add-data "${TEMP_ROOT}/version.txt:." \
     --add-data "${GUI_ASSETS_DIR}:gui_assets" \
     "${ENTRY_POINT}"
 
@@ -102,7 +104,14 @@ EOF
 
 chmod +x "${SOURCE_DIR}/install_desktop_entry.sh"
 
-# Second PyInstaller target: the Qt-free command line interface.
+# Keep the downloader as a separate CLI with its source and license.
+"${PYTHON_BIN}" -m PyInstaller --noconfirm --clean --console --onedir \
+    --name easyeda2kicad --distpath "${SOURCE_DIR}" --workpath "${BUILD_DIR}" \
+    --specpath "${SPEC_DIR}" --collect-all easyeda2kicad --copy-metadata easyeda2kicad \
+    --add-data "${ROOT}/packaging/easyeda_cli.py:." "${ROOT}/packaging/easyeda_cli.py"
+"${SOURCE_DIR}/easyeda2kicad/easyeda2kicad" --help >/dev/null
+
+# The Qt-free command line interface.
 # PyQt6 is excluded so this binary stays small and never pulls in Qt.
 "${PYTHON_BIN}" -m PyInstaller \
     --noconfirm \

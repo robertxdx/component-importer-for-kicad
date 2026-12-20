@@ -7,6 +7,10 @@ import re
 # Import make_library_nickname so the footprint library name matches fp-lib-table
 from component_importer.library_table_updater import make_library_nickname
 
+# Import byte-preserving read and atomic write helpers
+from component_importer.file_io import read_text_preserve
+from component_importer.file_io import write_text_atomic
+
 
 # Check if a quote character is escaped
 def is_escaped(text: str, index: int) -> bool:
@@ -578,8 +582,8 @@ def link_symbol_library_to_footprints(
     if not footprint_files:
         raise ValueError("At least one footprint file is required.")
 
-    # Read symbol library file
-    content = symbol_library_path.read_text(encoding="utf-8", errors="ignore")
+    # Read symbol library file without losing existing bytes
+    content = read_text_preserve(symbol_library_path)
 
     # Find top-level symbol blocks
     symbol_blocks = find_symbol_blocks(content)
@@ -646,8 +650,9 @@ def link_symbol_library_to_footprints(
     # Check if file changed
     changed = updated_content != content
 
-    # Write updated symbol library
-    symbol_library_path.write_text(updated_content, encoding="utf-8")
+    # Write updated symbol library atomically
+    if changed:
+        write_text_atomic(symbol_library_path, updated_content)
 
     # Return update summary
     return {

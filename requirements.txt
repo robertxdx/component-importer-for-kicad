@@ -1,2 +1,4 @@
 PyQt6
+numpy>=1.24
+easyeda2kicad==1.0.1
 pyinstaller

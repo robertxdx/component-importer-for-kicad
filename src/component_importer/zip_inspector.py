@@ -14,6 +14,14 @@ from component_importer.zip_scanner import detect_asset_type
 # Import AssetType so we can compare detected file types
 from component_importer.models import AssetType
 
+# Maximum number of entries inspected before refusing the archive
+MAX_INSPECT_ENTRIES = 2000
+
+
+# Strip control characters and ANSI escapes from untrusted archive entry names
+def sanitize_display_text(text: str) -> str:
+    return "".join(char if char.isprintable() else "?" for char in text)
+
 
 # Inspect all files inside a ZIP file
 def inspect_zip_contents(zip_path: str | Path) -> dict:
@@ -35,8 +43,14 @@ def inspect_zip_contents(zip_path: str | Path) -> dict:
 
     # Open ZIP file for reading
     with ZipFile(zip_path, "r") as zf:
+        # Refuse archives with an unreasonable number of entries
+        zip_infos = zf.infolist()
+
+        if len(zip_infos) > MAX_INSPECT_ENTRIES:
+            raise ValueError(f"ZIP contains too many entries to inspect: {len(zip_infos)}")
+
         # Loop through all ZIP entries
-        for info in zf.infolist():
+        for info in zip_infos:
             # Skip folders
             if info.is_dir():
                 continue
@@ -56,12 +70,12 @@ def inspect_zip_contents(zip_path: str | Path) -> dict:
             # Count asset type
             asset_type_counter[asset_type.value] += 1
 
-            # Store file details
+            # Store file details (names sanitized for safe terminal printing)
             all_files.append(
                 {
-                    "path": internal_path.as_posix(),
-                    "filename": internal_path.name,
-                    "extension": extension,
+                    "path": sanitize_display_text(internal_path.as_posix()),
+                    "filename": sanitize_display_text(internal_path.name),
+                    "extension": sanitize_display_text(extension),
                     "asset_type": asset_type.value,
                     "size_bytes": info.file_size,
                     "compressed_size_bytes": info.compress_size,

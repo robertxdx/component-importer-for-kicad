@@ -4,6 +4,7 @@
 
 import argparse
 import configparser
+import io
 import shutil
 import subprocess
 import sys
@@ -64,10 +65,22 @@ def find_kicad_pro_root(start: str | Path) -> Path | None:
     return None
 
 
+# Raised when a .kicad-importer config file cannot be parsed
+class ConfigError(Exception):
+    pass
+
+
 # Read the library and downloads values from a config file
 def read_config(config_path: str | Path) -> dict:
-    parser = configparser.ConfigParser()
-    parser.read(config_path, encoding="utf-8")
+    # Interpolation is disabled so '%' in names and paths is literal text
+    parser = configparser.ConfigParser(interpolation=None)
+
+    try:
+        parser.read(config_path, encoding="utf-8")
+    except configparser.Error as exc:
+        raise ConfigError(f"could not read {config_path}: {exc}") from exc
+    except OSError as exc:
+        raise ConfigError(f"could not read {config_path}: {exc}") from exc
 
     if not parser.has_section(CONFIG_SECTION):
         return {}
@@ -80,9 +93,12 @@ def read_config(config_path: str | Path) -> dict:
     }
 
 
-# Write the library and downloads values to a config file
+# Write the library and downloads values to a config file atomically
 def write_config(config_path: str | Path, library: str, downloads: str) -> None:
-    parser = configparser.ConfigParser()
+    config_path = Path(config_path)
+
+    # Interpolation is disabled so '%' in names and paths is literal text
+    parser = configparser.ConfigParser(interpolation=None)
     parser[CONFIG_SECTION] = {}
 
     if library:
@@ -91,8 +107,22 @@ def write_config(config_path: str | Path, library: str, downloads: str) -> None:
     if downloads:
         parser[CONFIG_SECTION]["downloads"] = downloads
 
-    with open(config_path, "w", encoding="utf-8") as handle:
-        parser.write(handle)
+    buffer = io.StringIO()
+    parser.write(buffer)
+    config_text = buffer.getvalue()
+
+    # Write to a temporary file first so the config is never left truncated
+    temp_path = config_path.with_name(config_path.name + ".tmp")
+
+    try:
+        temp_path.write_text(config_text, encoding="utf-8")
+        temp_path.replace(config_path)
+    finally:
+        if temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
 
 
 # Show a path relative to cwd when it lives under cwd, otherwise absolute
@@ -146,8 +176,11 @@ def resolve_explicit_file(
 ) -> Path | None:
     given = Path(name)
 
-    if given.is_absolute():
-        return given if given.is_file() else _search_by_name(name, search_dirs)
+    # An explicit path (absolute, or containing a separator) must exist as typed.
+    # Falling back to a same-named file elsewhere would import and, with --delete,
+    # delete a different component than the one the user asked for.
+    if given.is_absolute() or "/" in name or "\\" in name:
+        return given if given.is_file() else None
 
     relative = cwd / given
 
@@ -300,16 +333,19 @@ def delete_zip(zip_path: Path) -> None:
 # Handle the 'init' command
 def cmd_init(args: argparse.Namespace, cwd: Path) -> int:
     cwd = cwd.resolve()
-    config_path = find_config_file(cwd)
 
-    if config_path is None:
-        pro_root = find_kicad_pro_root(cwd)
+    # Configure the nearest KiCad project, even when an outer project already
+    # has a .kicad-importer file that a plain walk-up search would find first.
+    pro_root = find_kicad_pro_root(cwd)
 
-        if pro_root is None:
+    if pro_root is not None:
+        config_path = pro_root / CONFIG_FILENAME
+    else:
+        config_path = find_config_file(cwd)
+
+        if config_path is None:
             error("not inside a KiCad project (no .kicad_pro found)")
             return 1
-
-        config_path = pro_root / CONFIG_FILENAME
 
     existing = read_config(config_path) if config_path.exists() else {}
     library = existing.get("library", "")
@@ -319,7 +355,13 @@ def cmd_init(args: argparse.Namespace, cwd: Path) -> int:
         library = args.library.strip()
 
     if args.downloads is not None:
-        expanded = Path(args.downloads).expanduser().resolve()
+        downloads_text = args.downloads.strip()
+
+        if not downloads_text:
+            error("--downloads requires a folder path")
+            return 1
+
+        expanded = Path(downloads_text).expanduser().resolve()
         downloads = str(expanded)
 
         if not expanded.exists():
@@ -540,11 +582,20 @@ def main(argv: list[str] | None = None) -> int:
 
     cwd = Path.cwd()
 
-    if args.command == "init":
-        return cmd_init(args, cwd)
+    try:
+        if args.command == "init":
+            return cmd_init(args, cwd)
 
-    if args.command == "import":
-        return cmd_import(args, cwd)
+        if args.command == "import":
+            return cmd_import(args, cwd)
+    except ConfigError as exc:
+        error(str(exc))
+        return 1
+    except KeyboardInterrupt:
+        # Cancel cleanly instead of printing a traceback
+        print()
+        print("Nothing selected.")
+        return 0
 
     parser.error("unknown command")
     return 2

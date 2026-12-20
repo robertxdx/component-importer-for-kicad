@@ -1,6 +1,9 @@
+from dataclasses import replace
+
 # Import widgets
 from PyQt6.QtWidgets import QWidget
-from PyQt6.QtWidgets import QFormLayout
+from PyQt6.QtWidgets import QScrollArea
+from component_importer import gui_design as ui
 from PyQt6.QtWidgets import QVBoxLayout
 from PyQt6.QtWidgets import QHBoxLayout
 from PyQt6.QtWidgets import QLineEdit
@@ -11,6 +14,7 @@ from PyQt6.QtWidgets import QLabel
 
 # Import signals and timers
 from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import Qt
 from PyQt6.QtCore import pyqtSignal
 
 # Import config helpers
@@ -55,18 +59,37 @@ class ConfigTab(QWidget):
 
     # Build UI widgets
     def build_ui(self) -> None:
-        # Main layout
-        main_layout = QVBoxLayout(self)
-
-        # Form layout
-        form_layout = QFormLayout()
+        # Configuration autosaves on every edit; there is no Save button.
+        main_layout = ui.page(
+            self,
+            "Configuration",
+            "Choose where KiCad stores components and how new ZIP files are imported. "
+            "Changes are saved automatically.",
+        )
+        scroll = QScrollArea()
+        scroll.setObjectName("plain")
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        body.setObjectName("plain")
+        scroll.setWidget(body)
+        main_layout.addWidget(scroll)
+        sections = QVBoxLayout(body)
+        sections.setContentsMargins(0, 0, 0, 0)
+        sections.setSpacing(12)
+        self.setup_notice = ui.label("", "setupWarning")
+        self.setup_notice.setWordWrap(True)
+        self.setup_notice.setTextFormat(Qt.TextFormat.PlainText)
+        sections.addWidget(self.setup_notice)
+        libraries = QHBoxLayout()
+        libraries.setSpacing(16)
+        sections.addLayout(libraries)
 
         # Project root field
         self.project_root_edit = QLineEdit()
         self.project_root_edit.setPlaceholderText(
             "Folder containing the .kicad_pro file"
         )
-        self.project_root_button = QPushButton("Browse")
+        self.project_root_button = ui.button("Browse", "folder")
 
         # Project root row
         project_row = QHBoxLayout()
@@ -76,9 +99,9 @@ class ConfigTab(QWidget):
         # Downloads folder field
         self.downloads_folder_edit = QLineEdit()
         self.downloads_folder_edit.setPlaceholderText(
-            "Folder where component ZIP files are downloaded"
+            "Folder where your component ZIP files are saved, for example Downloads"
         )
-        self.downloads_folder_button = QPushButton("Browse")
+        self.downloads_folder_button = ui.button("Browse", "folder")
 
         # Downloads row
         downloads_row = QHBoxLayout()
@@ -91,13 +114,13 @@ class ConfigTab(QWidget):
 
         # Optional global-library destination
         self.import_to_global_checkbox = QCheckBox(
-            "Also import components into a KiCad global library"
+            "Enable global imports"
         )
         self.global_library_root_edit = QLineEdit()
         self.global_library_root_edit.setPlaceholderText(
             "External folder that will contain the global library"
         )
-        self.global_library_root_button = QPushButton("Browse")
+        self.global_library_root_button = ui.button("Browse", "folder")
         global_library_row = QHBoxLayout()
         global_library_row.addWidget(self.global_library_root_edit)
         global_library_row.addWidget(self.global_library_root_button)
@@ -111,7 +134,7 @@ class ConfigTab(QWidget):
         self.kicad_config_dir_edit.setPlaceholderText(
             "No global library tables detected. Open KiCad to set them up."
         )
-        self.kicad_config_dir_button = QPushButton("Browse")
+        self.kicad_config_dir_button = ui.button("Browse", "folder")
         self.kicad_config_detect_button = QPushButton("Auto-detect")
         self.kicad_config_detect_button.setToolTip(
             "Use the newest KiCad version with both global library tables"
@@ -134,7 +157,7 @@ class ConfigTab(QWidget):
         confirmation_row.addWidget(self.keep_kicad_config_button)
 
         # Auto import checkbox
-        self.auto_import_checkbox = QCheckBox("Automatically import new ZIP files from watched folder")
+        self.auto_import_checkbox = QCheckBox("Automatically import new ZIP files")
 
         # Startup checkbox
         self.start_with_windows_checkbox = QCheckBox(
@@ -146,37 +169,73 @@ class ConfigTab(QWidget):
             "when a system tray is available."
         )
 
-        # Add rows
-        form_layout.addRow("KiCad project root:", project_row)
-        form_layout.addRow("Downloads/watch folder:", downloads_row)
-        form_layout.addRow("Library name:", self.library_name_edit)
-        form_layout.addRow("", self.import_to_global_checkbox)
-        form_layout.addRow("Global library folder:", global_library_row)
-        form_layout.addRow("Global library name:", self.global_library_name_edit)
-        form_layout.addRow("KiCad global config folder:", kicad_config_row)
-        form_layout.addRow(self.kicad_config_confirmation)
-        form_layout.addRow("", self.auto_import_checkbox)
-        form_layout.addRow("", self.start_with_windows_checkbox)
+        project, local = ui.card("Project library", "folder")
+        shared, shared_layout = ui.card("Global library", "library", self.import_to_global_checkbox)
+        libraries.addWidget(project, 1)
+        libraries.addWidget(shared, 1)
+        local.setSpacing(10)
+        shared_layout.setSpacing(10)
+        local_hint = ui.label("Use the project folder containing your .kicad_pro file.", "muted")
+        local_hint.setWordWrap(True)
+        local.addWidget(local_hint)
+        shared_hint = ui.label("Also copy each import to a shared folder and register it with KiCad.", "muted")
+        shared_hint.setWordWrap(True)
+        shared_layout.addWidget(shared_hint)
 
-        # Help label
-        help_label = QLabel(
-            "Use the folder that contains the .kicad_pro file as project root. "
-            "Global imports are stored separately and registered in the selected "
-            "KiCad version's user library tables."
+        for layout, title, field in (
+            (local, "KiCad project root", project_row),
+            (local, "Library name", self.library_name_edit),
+            (shared_layout, "Global library folder", global_library_row),
+            (shared_layout, "Global library name", self.global_library_name_edit),
+            (shared_layout, "KiCad global config folder", kicad_config_row),
+        ):
+            group = QVBoxLayout()
+            group.setSpacing(5)
+            group.addWidget(ui.label(title, "field"))
+            if isinstance(field, QLineEdit):
+                group.addWidget(field)
+            else:
+                group.addLayout(field)
+            layout.addLayout(group)
+        shared_layout.addWidget(self.kicad_config_confirmation)
+        local.addStretch()
+        shared_layout.addStretch()
+
+        automation, options = ui.card("Automation", "bolt")
+        options.setSpacing(8)
+
+        # Downloads/watch folder belongs with the automatic-import settings it feeds
+        watch_group = QVBoxLayout()
+        watch_group.setSpacing(5)
+        watch_group.addWidget(ui.label("Downloads / watch folder", "field"))
+        watch_group.addLayout(downloads_row)
+        watch_hint = ui.label(
+            "Where your component ZIP files are saved, for example your Downloads folder. "
+            "New ZIPs in this folder are imported automatically when the option below is on, "
+            "and the newest ones are listed under Manual Import \u2192 Recent downloads.",
+            "muted",
         )
-        help_label.setWordWrap(True)
+        watch_hint.setWordWrap(True)
+        watch_group.addWidget(watch_hint)
+        options.addLayout(watch_group)
 
-        # Buttons
-        button_row = QHBoxLayout()
-        self.save_button = QPushButton("Save Configuration")
-        button_row.addWidget(self.save_button)
-        button_row.addStretch()
-
-        # Add layouts
-        main_layout.addWidget(help_label)
-        main_layout.addLayout(form_layout)
-        main_layout.addLayout(button_row)
-        main_layout.addStretch()
+        row = QVBoxLayout()
+        row.setSpacing(12)
+        for checkbox, caption in (
+            (self.auto_import_checkbox, "Import new ZIP files from the watch folder automatically."),
+            (self.start_with_windows_checkbox, "Open in the system tray when available."),
+        ):
+            column = QVBoxLayout()
+            column.setSpacing(3)
+            column.addWidget(checkbox)
+            note = ui.label(caption, "muted")
+            note.setWordWrap(True)
+            note.setIndent(26)
+            column.addWidget(note)
+            row.addLayout(column, 1)
+        options.addLayout(row)
+        sections.addWidget(automation)
+        sections.addStretch()
 
         # Connect buttons
         self.project_root_button.clicked.connect(self.browse_project_root)
@@ -185,7 +244,6 @@ class ConfigTab(QWidget):
         self.kicad_config_dir_button.clicked.connect(self.browse_kicad_config_dir)
         self.kicad_config_detect_button.clicked.connect(self.detect_kicad_config_dir)
         self.keep_kicad_config_button.clicked.connect(self.keep_kicad_config_dir)
-        self.save_button.clicked.connect(self.save_config_from_fields)
         self.import_to_global_checkbox.stateChanged.connect(
             self.update_global_fields_enabled
         )
@@ -244,6 +302,9 @@ class ConfigTab(QWidget):
 
         # Field population is complete
         self.loading_config = False
+        errors = validate_gui_config(self.config)
+        self.setup_notice.setText("\n".join(errors))
+        self.setup_notice.setVisible(bool(errors))
 
     # Browse project root
     def browse_project_root(self) -> None:
@@ -264,7 +325,7 @@ class ConfigTab(QWidget):
         # Open folder chooser
         folder = QFileDialog.getExistingDirectory(
             self,
-            "Select downloads/watch folder",
+            "Select downloads / watch folder",
             self.downloads_folder_edit.text(),
         )
 
@@ -352,7 +413,8 @@ class ConfigTab(QWidget):
         if not self.config.kicad_config_dir and not kicad_config_dir_edited:
             kicad_config_dir = ""
 
-        return GuiConfig(
+        return replace(
+            self.config,
             project_root=self.project_root_edit.text().strip(),
             library_name=library_name,
             symbol_library_name=library_name,
@@ -369,16 +431,9 @@ class ConfigTab(QWidget):
             create_backups=True,
             auto_import_enabled=self.auto_import_checkbox.isChecked(),
             start_with_windows=self.start_with_windows_checkbox.isChecked(),
-            symbol_style_enabled=self.config.symbol_style_enabled,
-            symbol_style_preset=self.config.symbol_style_preset,
-            symbol_line_width_mm=self.config.symbol_line_width_mm,
-            symbol_line_color=self.config.symbol_line_color,
-            symbol_fill_mode=self.config.symbol_fill_mode,
-            symbol_fill_color=self.config.symbol_fill_color,
-            symbol_font_size_mm=self.config.symbol_font_size_mm,
         )
 
-    # Save config from fields
+    # Commit config fields explicitly with log output (used by automation/tests)
     def save_config_from_fields(self) -> None:
         self.commit_config_from_fields(show_log=True)
 
@@ -408,8 +463,13 @@ class ConfigTab(QWidget):
             else:
                 self.logMessage.emit("Configuration looks valid.")
 
-        # Save config
-        save_gui_config(config)
+        # Save config. A write failure (locked/read-only file, full disk) must not
+        # escape a Qt slot: PyQt6 terminates the process on an unhandled exception.
+        try:
+            save_gui_config(config)
+        except OSError as exc:
+            self.logMessage.emit(f"Could not save configuration: {exc}")
+            return
 
         # Store config
         self.config = config

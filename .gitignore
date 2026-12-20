@@ -28,5 +28,9 @@ gui_config.json
 *.log
 *.bat
 
+# Outdated tutorial video assets (not part of the app)
+youtube-tutorial/
+kicad-video-thumbnail.png
+
 .DS_Store
 Thumbs.db

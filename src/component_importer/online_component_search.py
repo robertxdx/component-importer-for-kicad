@@ -1,139 +1,168 @@
-# Import dataclass to create simple result objects
+"""Catalog data and supplier-specific request/response mapping (no GUI or I/O)."""
+
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+import re
+from urllib.parse import urlencode, urlsplit
 
-# Import quote_plus to safely encode search text for URLs
-from urllib.parse import quote_plus
-
-# Import webbrowser to open search results in the default browser
-import webbrowser
-
-
-# Store one online component search result
-@dataclass
-class OnlineSearchResult:
-    # Name of the provider, for example SnapMagic or DigiKey
-    provider: str
-
-    # Type of result, for example CAD models, product data, datasheet, stock
-    result_type: str
-
-    # Search URL
-    url: str
-
-    # Short note shown to the user
-    note: str
+from component_importer.component_query import Query, Specs, numeric_order, specifications
 
 
-# Build online search URLs for a component MPN or keyword
-def build_component_search_results(query: str) -> list[OnlineSearchResult]:
-    # Clean query text
-    query = query.strip()
-
-    # Stop if query is empty
-    if not query:
-        raise ValueError("Search query cannot be empty.")
-
-    # Encode query so it can safely be used inside URLs
-    encoded_query = quote_plus(query)
-
-    # Store all provider search results
-    results = [
-        OnlineSearchResult(
-            provider="SnapMagic / SnapEDA",
-            result_type="CAD models",
-            url=f"https://www.snapeda.com/search/?q={encoded_query}",
-            note="Good source for symbols, footprints, and 3D models.",
-        ),
-        OnlineSearchResult(
-            provider="ComponentSearchEngine / SamacSys",
-            result_type="CAD models",
-            url=f"https://componentsearchengine.com/search?term={encoded_query}",
-            note="Good source for KiCad symbols, footprints, and 3D models.",
-        ),
-        OnlineSearchResult(
-            provider="Ultra Librarian",
-            result_type="CAD models",
-            url=f"https://app.ultralibrarian.com/search?queryText={encoded_query}",
-            note="Good source for ECAD models and 3D models.",
-        ),
-        OnlineSearchResult(
-            provider="DigiKey",
-            result_type="Product data",
-            url=f"https://www.digikey.com/en/products/result?keywords={encoded_query}",
-            note="Good for product data, datasheets, stock, pricing, and MPN validation.",
-        ),
-        OnlineSearchResult(
-            provider="Mouser",
-            result_type="Product data",
-            url=f"https://eu.mouser.com/c/?q={encoded_query}",
-            note="Good for product data, datasheets, stock, pricing, and ECAD links.",
-        ),
-        OnlineSearchResult(
-            provider="Octopart",
-            result_type="Product search",
-            url=f"https://octopart.com/search?q={encoded_query}",
-            note="Good for cross-distributor component search.",
-        ),
-    ]
-
-    # Return all search results
-    return results
+@dataclass(frozen=True)
+class Part:
+    code: str
+    mpn: str
+    package: str
+    description: str
+    specs: Specs = Specs()
+    index_stock: int | None = None
+    index_price: Decimal | None = None
 
 
-# Print search results in a readable format
-def print_component_search_results(results: list[OnlineSearchResult]) -> None:
-    # If there are no results, print a clear message
-    if not results:
-        print("No search results.")
-        return
-
-    # Loop through all search results
-    for index, result in enumerate(results, start=1):
-        # Print result number and provider
-        print(f"{index}. {result.provider}")
-
-        # Print result type
-        print(f"   Type: {result.result_type}")
-
-        # Print note
-        print(f"   Note: {result.note}")
-
-        # Print URL
-        print(f"   URL: {result.url}")
-
-        # Add empty line for readability
-        print()
+@dataclass(frozen=True)
+class PartDetails:
+    part: Part
+    manufacturer: str
+    stock: int | None
+    prices: tuple[tuple[int, Decimal], ...]
+    datasheet: str
+    image: str
 
 
-# Open one search result in the default browser
-def open_search_result(results: list[OnlineSearchResult], index: int) -> None:
-    # Check that the index is valid
-    if index < 1 or index > len(results):
-        raise IndexError(f"Result index must be between 1 and {len(results)}.")
-
-    # Get selected result
-    result = results[index - 1]
-
-    # Open the URL in the default browser
-    webbrowser.open(result.url)
+def _text(value) -> str:
+    return value.strip().replace("℃", "°C") if isinstance(value, str) else ""
 
 
-# Open all CAD provider searches in browser tabs
-def open_cad_searches(results: list[OnlineSearchResult]) -> None:
-    # Loop through all results
-    for result in results:
-        # Open only CAD model providers
-        if "CAD" in result.result_type:
-            webbrowser.open(result.url)
+def _lcsc_asset(url) -> str:
+    url = _text(url)
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return ""
+    if parsed.scheme == "https" and parsed.netloc in {
+        "assets.lcsc.com", "datasheet.lcsc.com", "www.lcsc.com"
+    }:
+        return url
+    return ""
 
 
-# Create search results and print them in one call
-def search_component_online(query: str) -> list[OnlineSearchResult]:
-    # Build result list
-    results = build_component_search_results(query)
+def _price(value) -> Decimal | None:
+    try:
+        price = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return price if price.is_finite() and 0 < price < 10**9 else None
 
-    # Print readable output
-    print_component_search_results(results)
 
-    # Return result list so the user can open selected links
-    return results
+def _prices(rows) -> tuple[tuple[int, Decimal], ...]:
+    prices = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            quantity = int(row["ladder"])
+            price = _price(row.get("usdPrice"))
+        except (KeyError, ValueError, TypeError, OverflowError):
+            continue
+        if quantity > 0 and price is not None:
+            prices.append((quantity, price))
+    return tuple(sorted(prices))
+
+
+class LcscProvider:
+    """Discover codes via JLCSearch, then request only the selected product from LCSC."""
+
+    name = "LCSC"
+    index_name = "JLCSearch"
+    examples = ("buck 3.3v", "10k ohm 0603", "100nF 0402", "C6186")
+    limit = 500
+
+    @staticmethod
+    def exact_code(query: str) -> str:
+        query = query.strip().upper()
+        return query if re.fullmatch(r"C[0-9]{1,12}", query) else ""
+
+    def search_url(self, query: str) -> str:
+        return "https://jlcsearch.tscircuit.com/api/search?" + urlencode(
+            {"q": query.strip(), "limit": self.limit}
+        )
+
+    def lookup_url(self, query: Query) -> str:
+        # These category endpoints use base units. The general text index misses
+        # many comparable parts, especially for decimal values and small packages.
+        if not query.extra_text:
+            for value in query.requirements:
+                if value.endswith("Ω") and query.category == "Resistors":
+                    path, field = "resistors", "resistance"
+                elif value.endswith("F") and query.category == "Capacitors":
+                    path, field = "capacitors", "capacitance"
+                else:
+                    continue
+                params = {field: format(numeric_order(value)[0], "f")}
+                if query.package:
+                    params["package"] = query.package
+                return f"https://jlcsearch.tscircuit.com/{path}/list.json?" + urlencode(params)
+        return self.search_url(query.keywords)
+
+    @staticmethod
+    def catalog_url(query: str) -> str:
+        return "https://www.lcsc.com/search?" + urlencode({"q": query.strip()})
+
+    @staticmethod
+    def product_url(code: str) -> str:
+        return f"https://www.lcsc.com/product-detail/{code}.html"
+
+    @staticmethod
+    def details_url(code: str) -> str:
+        return "https://wmsc.lcsc.com/ftps/wm/product/detail?" + urlencode(
+            {"productCode": code}
+        )
+
+    def parse_results(self, data: dict) -> list[Part]:
+        rows = data.get("components", data.get("resistors", data.get("capacitors")))
+        if not isinstance(rows, list):
+            raise ValueError("Invalid search response")
+        results = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            number = str(row.get("lcsc", "")).upper()
+            code = self.exact_code(number if number.startswith("C") else "C" + number)
+            if code and code not in results:
+                # The index's stock and price refer to assembly inventory, not LCSC.
+                description = _text(row.get("description"))
+                stock = row.get("stock")
+                results[code] = Part(
+                    code, _text(row.get("mfr")), _text(row.get("package")),
+                    description, specifications(description),
+                    stock if type(stock) is int and stock >= 0 else None,
+                    _price(row.get("price", row.get("price1"))),
+                )
+            if len(results) >= self.limit:
+                break
+        if rows and not results:
+            raise ValueError("No valid part numbers")
+        return list(results.values())
+
+    @staticmethod
+    def parse_details(data: dict, code: str) -> PartDetails | None:
+        if data.get("code") != 200 or "result" not in data:
+            raise ValueError("Invalid product response")
+        row = data["result"]
+        if row is None:
+            return None
+        if not isinstance(row, dict) or row.get("productCode") != code:
+            raise ValueError("Unexpected product code")
+        part = Part(
+            code, _text(row.get("productModel")), _text(row.get("encapStandard")),
+            _text(row.get("productIntroEn")) or _text(row.get("productNameEn")),
+        )
+        stock = row.get("stockNumber")
+        images = row.get("productImages")
+        return PartDetails(
+            part, _text(row.get("brandNameEn")),
+            stock if type(stock) is int and stock >= 0 else None,
+            _prices(row.get("productPriceList")),
+            _lcsc_asset(row.get("pdfUrl")),
+            _lcsc_asset(images[0]) if isinstance(images, list) and images else "",
+        )

@@ -1,5 +1,5 @@
 # Import Qt core classes
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtCore import QThread
 from PyQt6.QtCore import QTimer
 
@@ -8,8 +8,11 @@ from PyQt6.QtWidgets import QApplication
 from PyQt6.QtWidgets import QMainWindow
 from PyQt6.QtWidgets import QWidget
 from PyQt6.QtWidgets import QVBoxLayout
-from PyQt6.QtWidgets import QTabWidget
-from PyQt6.QtWidgets import QTextEdit
+from PyQt6.QtWidgets import QPushButton, QFrame, QHBoxLayout, QPlainTextEdit, QStackedWidget, QTabBar
+from PyQt6.QtGui import QShortcut
+from component_importer import gui_design as ui
+from component_importer.gui_style import apply_theme, colors
+from component_importer.gui_updates import UpdateButton
 from PyQt6.QtWidgets import QSplitter
 from PyQt6.QtWidgets import QSystemTrayIcon
 from PyQt6.QtWidgets import QMenu
@@ -26,6 +29,7 @@ from datetime import datetime
 
 # Import config helpers
 from component_importer.gui_config_manager import load_gui_config
+from component_importer.gui_config_manager import ConfigReadError
 from component_importer.gui_config_manager import save_gui_config
 from component_importer.gui_config_manager import infer_part_name_from_zip
 from component_importer.gui_config_manager import RECOMMENDED_STABLE_ZIP_DELAY_SECONDS
@@ -74,7 +78,19 @@ class MainWindow(QMainWindow):
         self.resize(1200, 800)
 
         # Load config
-        self.config = load_gui_config()
+        try:
+            self.config = load_gui_config()
+        except ConfigReadError as exc:
+            # Never continue with defaults after a read error: the next autosave
+            # would overwrite the user's real settings with them.
+            QMessageBox.critical(
+                None,
+                APP_NAME,
+                f"{exc}\n\nClose the program that is locking the file (or fix its "
+                "permissions) and start the app again.",
+            )
+            raise SystemExit(1) from exc
+        apply_theme(self.config.dark_mode)
 
         # Worker state
         self.current_thread = None
@@ -84,6 +100,7 @@ class MainWindow(QMainWindow):
         self.import_queue = []
         self.active_popups = []
         self.closing_from_tray = False
+        self.exit_pending = False
 
         # Build UI
         self.build_ui()
@@ -93,9 +110,11 @@ class MainWindow(QMainWindow):
 
         # Build folder watcher
         self.build_folder_watcher()
+        self.refresh_theme_controls()
 
         # Start watcher if enabled
         self.restart_watcher()
+        self.show_library_name()
 
         # Apply startup setting if enabled in config
         self.apply_startup_setting(show_log=False)
@@ -105,79 +124,134 @@ class MainWindow(QMainWindow):
 
     # Build UI
     def build_ui(self) -> None:
-        # Main widget
-        central_widget = QWidget()
+        central = QWidget()
+        central.setObjectName("workspace")
+        self.setCentralWidget(central)
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
-        # Main layout
-        main_layout = QVBoxLayout(central_widget)
+        masthead = QFrame()
+        masthead.setObjectName("masthead")
+        bar = QHBoxLayout(masthead)
+        bar.setContentsMargins(22, 0, 18, 0)
+        bar.setSpacing(10)
+        logo = QLabel()
+        logo.setPixmap(self.app_icon.pixmap(34, 34))
+        bar.addWidget(logo)
+        bar.addWidget(ui.label("Component Importer", "brand"))
+        bar.addSpacing(12)
+        self.navigation = QTabBar()
+        self.navigation.setDrawBase(False)
+        self.navigation.setExpanding(False)
+        self.navigation.setUsesScrollButtons(True)
+        bar.addWidget(self.navigation, 1)
+        self.theme_button = QPushButton()
+        self.theme_button.setObjectName("theme")
+        self.theme_button.setCheckable(True)
+        self.theme_button.setChecked(self.config.dark_mode)
+        self.theme_button.setFixedSize(36, 34)
+        self.theme_button.setIconSize(QSize(20, 20))
+        self.theme_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.theme_button.toggled.connect(self.switch_theme)
+        bar.addWidget(self.theme_button)
+        layout.addWidget(masthead)
 
-        # Splitter
-        self.splitter = QSplitter(Qt.Orientation.Vertical)
-
-        # Tabs
-        self.tabs = QTabWidget()
+        self.tabs = QStackedWidget()
         self.config_tab = ConfigTab(self.config)
         self.symbol_style_tab = SymbolStyleTab(self.config)
         self.import_tab = ImportTab(self.config)
-        self.search_tab = SearchTab()
+        self.search_tab = SearchTab(config=self.config)
         self.how_to_use_tab = HowToUseTab()
+        for widget, title, glyph in (
+            (self.config_tab, "Configuration", "settings"),
+            (self.symbol_style_tab, "Symbol Style", "style"),
+            (self.import_tab, "Manual Import", "archive"),
+            (self.search_tab, "Search", "search"),
+            (self.how_to_use_tab, "How to use", "book"),
+        ):
+            self.tabs.addWidget(widget)
+            self.navigation.addTab(ui.icon(glyph, "#d5e8ff"), title)
+        self.navigation.currentChanged.connect(self.tabs.setCurrentIndex)
+        self.tabs.currentChanged.connect(self.navigation.setCurrentIndex)
+        for key, step in (("Ctrl+Tab", 1), ("Ctrl+Shift+Tab", -1)):
+            QShortcut(key, self, activated=lambda delta=step: self.tabs.setCurrentIndex(
+                (self.tabs.currentIndex() + delta) % self.tabs.count()
+            ))
 
-        # Add tabs
-        self.tabs.addTab(self.config_tab, "Configuration")
-        self.tabs.addTab(self.symbol_style_tab, "Symbol Style")
-        self.tabs.addTab(self.import_tab, "Import ZIP")
-        self.tabs.addTab(self.search_tab, "Search")
-        self.tabs.addTab(self.how_to_use_tab, "How to use")
-
-        # Log output
-        self.log_output = QTextEdit()
-        self.log_output.setReadOnly(True)
-
-        # Add to splitter
+        self.splitter = QSplitter(Qt.Orientation.Vertical)
+        self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self.tabs)
+        self.log_output = QPlainTextEdit()
+        self.log_output.setObjectName("log")
+        self.log_output.setReadOnly(True)
+        self.log_output.setMaximumBlockCount(3000)
         self.splitter.addWidget(self.log_output)
-        self.splitter.setSizes([550, 250])
+        self.splitter.setStretchFactor(0, 1)
+        self.log_output.hide()
+        layout.addWidget(self.splitter, 1)
 
-        # Add splitter
-        main_layout.addWidget(self.splitter)
-
-        # Subtle support link visible on every tab
-        self.support_link_label = QLabel(
-            'Support the app: '
-            '<a href="https://buymeacoffee.com/rtrtechlabs">'
-            '<span style="color:#0067c0; text-decoration: underline;">'
-            'Buy me a coffee'
-            '</span>'
-            '</a>'
-        )
-        self.support_link_label.setTextFormat(Qt.TextFormat.RichText)
-        self.support_link_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextBrowserInteraction
-        )
+        footer = QFrame()
+        footer.setObjectName("footer")
+        status = QHBoxLayout(footer)
+        status.setContentsMargins(24, 6, 18, 6)
+        status.setSpacing(18)
+        self.watch_status = QLabel()
+        status.addWidget(self.watch_status)
+        self.status_message = ui.PathLabel()
+        self.status_timer = QTimer(self)
+        self.status_timer.setSingleShot(True)
+        self.status_timer.timeout.connect(self.show_library_name)
+        status.addWidget(self.status_message, 1)
+        self.support_link_label = QLabel()
         self.support_link_label.setOpenExternalLinks(True)
-        self.support_link_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
-        main_layout.addWidget(
-            self.support_link_label,
-            0,
-            Qt.AlignmentFlag.AlignLeft,
-        )
-
-        # Set central widget
-        self.setCentralWidget(central_widget)
+        self.updates = UpdateButton()
+        status.addWidget(self.updates)
+        status.addWidget(self.support_link_label)
+        self.log_button = ui.button("Activity log", "activity", "link")
+        self.log_button.setCheckable(True)
+        self.log_button.toggled.connect(self.update_log_visibility)
+        status.addWidget(self.log_button)
+        layout.addWidget(footer)
 
         # Connect tab signals
         self.config_tab.configSaved.connect(self.on_config_saved)
         self.config_tab.logMessage.connect(self.log)
         self.symbol_style_tab.configSaved.connect(self.on_config_saved)
         self.symbol_style_tab.logMessage.connect(self.log)
-        self.search_tab.logMessage.connect(self.log)
         self.import_tab.logMessage.connect(self.log)
         self.import_tab.importRequested.connect(self.start_import)
         self.current_tab_index = self.tabs.currentIndex()
         self.tabs.currentChanged.connect(self.on_current_tab_changed)
 
-        # Apply initial log visibility for the selected tab
-        self.update_log_visibility()
+    def switch_theme(self, dark: bool) -> None:
+        # Keep pending form edits, current results, and the folder watcher in place.
+        self.config.dark_mode = dark
+        self.config_tab.config.dark_mode = dark
+        self.symbol_style_tab.config.dark_mode = dark
+        apply_theme(dark)
+        self.refresh_theme_controls()
+        self.update_watch_status()
+        try:
+            save_gui_config(self.config)
+        except OSError as error:
+            self.log(f"Theme save error: {error}")
+
+    def refresh_theme_controls(self) -> None:
+        dark = self.config.dark_mode
+        theme = colors(dark)
+        target = "light" if dark else "dark"
+        self.theme_button.setIcon(ui.icon("sun", "#ffda84") if dark else ui.icon("moon", "#e0edff"))
+        self.theme_button.setToolTip(f"Switch to {target} mode")
+        self.theme_button.setAccessibleName("Dark mode")
+        for button in self.findChildren(QPushButton):
+            if glyph := button.property("glyph"):
+                button.setIcon(ui.icon(glyph, theme["accent"], gap=3))
+        self.support_link_label.setText(
+            '<a href="https://buymeacoffee.com/rtrtechlabs">'
+            f'<span style="color:{theme["muted"]}; text-decoration:none">Buy me a coffee</span></a>'
+        )
+        self.how_to_use_tab.apply_theme(theme)
 
     # Handle tab changes and commit pending config edits before leaving config
     def on_current_tab_changed(self, index: int) -> None:
@@ -189,21 +263,29 @@ class MainWindow(QMainWindow):
             self.sync_pending_symbol_style_from_fields(show_log=False)
 
         self.current_tab_index = index
-        self.update_log_visibility()
+        if self.tabs.currentWidget() == self.search_tab:
+            self.search_tab.query_edit.setFocus()
 
-    # Hide the log panel on informational tabs
-    def update_log_visibility(self, *args) -> None:
-        # The help tab should read like a full page, without the operation log
-        on_help_tab = self.tabs.currentWidget() == self.how_to_use_tab
+    def update_log_visibility(self, visible: bool) -> None:
+        self.log_output.setVisible(visible)
+        if visible:
+            height = self.splitter.height()
+            self.splitter.setSizes([max(0, height - 160), 160])
 
-        # Toggle log visibility
-        self.log_output.setVisible(not on_help_tab)
+    def show_library_name(self) -> None:
+        self.status_timer.stop()
+        self.status_message.set_value(f"Project library   ·   {self.config.library_name}")
 
-        # Give the main tab area the full height when the log is hidden
-        if on_help_tab:
-            self.splitter.setSizes([800, 0])
+    def update_watch_status(self) -> None:
+        theme = colors(self.config.dark_mode)
+        if self.watcher.is_active():
+            color, status = theme["success"], "Auto-import on"
+        elif self.config.auto_import_enabled:
+            color, status = theme["warning"], "Watch folder unavailable"
         else:
-            self.splitter.setSizes([550, 250])
+            color, status = theme["muted"], "Auto-import off"
+        self.watch_status.setText(f'<b style="color:{color}">● &nbsp;{status}</b>')
+        self.watch_status.setToolTip(self.config.downloads_folder)
 
     # Build tray icon
     def build_tray_icon(self) -> None:
@@ -247,6 +329,7 @@ class MainWindow(QMainWindow):
         # Connect watcher
         self.watcher.zipDetected.connect(self.on_zip_detected)
         self.watcher.message.connect(self.log)
+        self.watcher.file_watcher.directoryChanged.connect(self.update_watch_status)
 
     # Restart watcher based on config
     def restart_watcher(self, show_disabled_log: bool = False) -> None:
@@ -255,6 +338,7 @@ class MainWindow(QMainWindow):
 
         # Start only if enabled
         if not self.config.auto_import_enabled:
+            self.update_watch_status()
             if show_disabled_log:
                 self.log("Auto import watcher is disabled.")
 
@@ -265,6 +349,8 @@ class MainWindow(QMainWindow):
             folder=self.config.downloads_folder,
             stable_delay_seconds=RECOMMENDED_STABLE_ZIP_DELAY_SECONDS,
         )
+
+        self.update_watch_status()
 
     # Handle saved config
     def on_config_saved(self, config, show_log: bool = False) -> None:
@@ -290,6 +376,9 @@ class MainWindow(QMainWindow):
         self.config_tab.update_config(config)
         self.symbol_style_tab.update_config(config)
         self.import_tab.update_config(config)
+        self.search_tab.update_config(config)
+        if not self.status_timer.isActive() or old_config.library_name != config.library_name:
+            self.show_library_name()
 
         # Restart watcher only when relevant settings changed
         if self.watcher_settings_changed(old_config, config):
@@ -435,7 +524,7 @@ class MainWindow(QMainWindow):
 
     # Validate config before operations
     def check_config_before_operation(self) -> bool:
-        # Make field edits active even if the user did not press Save Configuration
+        # Make field edits active even if the autosave timer has not fired yet
         self.sync_pending_config_from_fields(
             show_log=False, refresh_automatic_kicad=True
         )
@@ -451,19 +540,19 @@ class MainWindow(QMainWindow):
         return not errors
 
     # Start component import
-    def start_import(self, zip_path: str, part_name: str, auto_import: bool = False) -> None:
+    def start_import(self, zip_path: str, part_name: str, auto_import: bool = False) -> bool:
         if self.import_busy:
             self.import_queue.append((zip_path, part_name, auto_import))
             self.log(f"Import busy. Queued: {part_name}")
-            return
+            return True
 
         # Check config
         if not self.check_config_before_operation():
-            return
+            return False
 
         # Make sure libraries are present before importing files into them
-        if not self.prepare_project_libraries(show_log=False):
-            return
+        if not self.prepare_project_libraries(show_log=True):
+            return False
 
         # Mark busy
         self.import_busy = True
@@ -471,8 +560,10 @@ class MainWindow(QMainWindow):
         # Log
         self.log(f"Import started: {part_name}")
 
-        # Create thread and worker
-        thread = QThread(self)
+        # Create thread and worker. The thread is intentionally parentless: a
+        # QThread parented to this window is destroyed with it, which aborts the
+        # process if the thread is still running (see exit_app / on_thread_finished).
+        thread = QThread()
         worker = ImportComponentWorker(zip_path, part_name, self.config)
 
         # Move worker to thread
@@ -491,6 +582,7 @@ class MainWindow(QMainWindow):
         worker.finished.connect(worker.deleteLater)
         worker.failed.connect(worker.deleteLater)
         thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self.on_import_thread_finished)
 
         # Store references
         self.current_thread = thread
@@ -506,6 +598,16 @@ class MainWindow(QMainWindow):
 
         # Start thread
         thread.start()
+        return True
+
+    # Handle the import thread actually finishing its event loop
+    def on_import_thread_finished(self) -> None:
+        self.current_thread = None
+        self.current_worker = None
+
+        # Quit was requested while an import was running: leave once it is done
+        if self.exit_pending:
+            self.finish_exit()
 
     # Handle import finished
     def on_import_finished(self, result, validation, output: str) -> None:
@@ -549,16 +651,37 @@ class MainWindow(QMainWindow):
         if not self.import_queue:
             return
 
-        # Get next item
-        zip_path, part_name, auto_import = self.import_queue.pop(0)
+        # Do not start new work when the user asked to exit
+        if self.exit_pending:
+            return
 
         # Delay slightly so thread cleanup completes
-        QTimer.singleShot(300, lambda: self.start_import(zip_path, part_name, auto_import))
+        QTimer.singleShot(300, self.run_next_queued_import)
+
+    # Start the next queued import without dropping it when it cannot start
+    def run_next_queued_import(self) -> None:
+        if not self.import_queue or self.import_busy or self.exit_pending:
+            return
+
+        zip_path, part_name, auto_import = self.import_queue[0]
+
+        # Keep the item at the head of the queue until it actually starts, so a
+        # failed config check does not silently discard it
+        started = self.start_import(zip_path, part_name, auto_import)
+
+        if started:
+            self.import_queue.pop(0)
 
     # Handle worker failure
     def on_worker_failed(self, error_text: str) -> None:
         # Log a concise user-facing error
         self.log(f"Error: {error_text}")
+
+        # Let the watcher re-detect this file once it changes on disk
+        import_context = self.current_import_context or {}
+
+        if import_context.get("auto_import") and import_context.get("zip_path"):
+            self.watcher.mark_failed(import_context.get("zip_path"))
 
         # Clear context for failed import
         self.current_import_context = None
@@ -653,7 +776,11 @@ class MainWindow(QMainWindow):
 
         # Append each line with timestamp
         for line in str(message).splitlines():
-            self.log_output.append(f"[{timestamp}] {line}")
+            self.log_output.appendPlainText(f"[{timestamp}] {line}")
+        self.status_message.set_value(" ".join(str(message).splitlines()))
+        self.status_timer.start(7000)
+        if any(word in str(message).lower() for word in ("error:", "failed", "does not exist", "config warning:")):
+            self.log_button.setChecked(True)
 
     # Handle minimize event
     def changeEvent(self, event) -> None:
@@ -667,7 +794,8 @@ class MainWindow(QMainWindow):
 
     # Return True when the current platform can keep the app in the tray
     def can_hide_to_tray(self) -> bool:
-        return self.tray_icon is not None and self.tray_icon.isVisible()
+        tray_icon = getattr(self, "tray_icon", None)
+        return tray_icon is not None and tray_icon.isVisible()
 
     # Hide window to tray
     def hide_to_tray(self, show_message: bool = True) -> None:
@@ -693,6 +821,7 @@ class MainWindow(QMainWindow):
         self.showNormal()
         self.raise_()
         self.activateWindow()
+        self.updates.show_pending()
 
     # Handle tray activation
     def on_tray_activated(self, reason) -> None:
@@ -705,6 +834,18 @@ class MainWindow(QMainWindow):
         # Allow the close event to finish when exit is requested from the tray
         self.closing_from_tray = True
 
+        # Never destroy a running import thread: wait for it to finish first
+        if self.current_thread is not None and self.current_thread.isRunning():
+            if not self.exit_pending:
+                self.exit_pending = True
+                self.log("Finishing the current import before exiting...")
+                self.hide_to_tray(show_message=False)
+            return
+
+        self.finish_exit()
+
+    # Complete the quit sequence once no import is running
+    def finish_exit(self) -> None:
         # Persist latest config values before quitting
         self.save_current_config_silently()
 
@@ -712,11 +853,16 @@ class MainWindow(QMainWindow):
         self.watcher.stop()
 
         # Hide tray icon
-        if self.tray_icon is not None:
-            self.tray_icon.hide()
+        tray_icon = getattr(self, "tray_icon", None)
+
+        if tray_icon is not None:
+            tray_icon.hide()
 
         # Quit app
-        QApplication.instance().quit()
+        instance = QApplication.instance()
+
+        if instance is not None:
+            instance.quit()
 
     # Close event
     def closeEvent(self, event) -> None:

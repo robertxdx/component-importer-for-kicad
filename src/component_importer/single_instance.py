@@ -18,8 +18,12 @@ class SingleInstanceLock:
 
     # Acquire the lock without waiting
     def acquire(self) -> bool:
-        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
-        lock_file = open(self.lock_path, "a+b")
+        try:
+            self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+            lock_file = open(self.lock_path, "a+b")
+        except OSError:
+            # An unwritable data folder must not crash the GUI before a window appears
+            return False
 
         try:
             lock_file.seek(0)

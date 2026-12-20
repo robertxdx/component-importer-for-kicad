@@ -13,6 +13,23 @@ import time
 # Import case-insensitive ZIP discovery helper
 from component_importer.file_discovery import iter_zip_files
 
+# Import zipfile to check that a detected archive is complete before importing
+from zipfile import BadZipFile, ZipFile
+
+# How long a file may stay an incomplete archive before it is ignored
+MAX_INCOMPLETE_SECONDS = 120
+
+
+# Check whether a ZIP file is complete enough to hand to the importer
+def is_complete_zip(zip_path: Path) -> bool:
+    try:
+        with ZipFile(zip_path, "r") as archive:
+            # Reading the central directory proves the archive was fully written
+            archive.infolist()
+        return True
+    except (BadZipFile, OSError, ValueError):
+        return False
+
 
 # Event-driven ZIP folder watcher
 class ZipFolderWatcher(QObject):
@@ -52,6 +69,16 @@ class ZipFolderWatcher(QObject):
         # Store delay in seconds
         self.stable_delay_seconds = 4
 
+        # True only between a successful start() and stop()
+        self.active = False
+
+        # Files whose import failed, so a later change on disk re-arms them
+        self.failed_files = {}
+
+    # Report whether the watcher is currently active
+    def is_active(self) -> bool:
+        return bool(self.active and self.folder is not None)
+
     # Start watching a folder
     def start(
         self,
@@ -60,6 +87,12 @@ class ZipFolderWatcher(QObject):
     ) -> None:
         # Stop before reconfiguring
         self.stop()
+
+        # An empty folder string resolves to the process working directory
+        if not str(folder or "").strip():
+            self.folder = None
+            self.message.emit("No watch folder is configured.")
+            return
 
         # Convert folder to Path
         self.folder = Path(folder)
@@ -84,6 +117,9 @@ class ZipFolderWatcher(QObject):
         # Watch this folder for OS-reported changes
         self.file_watcher.addPath(str(self.folder))
 
+        # Only an active watch may react to directory events
+        self.active = True
+
         # Log status
         self.message.emit(f"Watching folder for new ZIP files: {self.folder}")
 
@@ -91,6 +127,9 @@ class ZipFolderWatcher(QObject):
     def stop(self) -> None:
         # Only log a stop when the watcher was actually active
         was_running = bool(self.file_watcher.directories())
+
+        # Stop reacting to queued directory events from this point on
+        self.active = False
 
         # Stop timers
         self.stability_timer.stop()
@@ -104,13 +143,29 @@ class ZipFolderWatcher(QObject):
 
         # Clear pending candidates
         self.candidates = {}
+        self.failed_files = {}
 
         # Log message
         if was_running:
             self.message.emit("Stopped ZIP folder watcher.")
 
+    # Re-detect a ZIP after a failed import only once it changes on disk
+    def mark_failed(self, zip_path: str | Path) -> None:
+        path_key = str(Path(zip_path).resolve())
+
+        try:
+            stat = Path(zip_path).stat()
+        except OSError:
+            return
+
+        self.failed_files[path_key] = (stat.st_size, stat.st_mtime_ns)
+
     # React to an OS-reported folder change
     def on_directory_changed(self, folder: str) -> None:
+        # A queued event can arrive after stop(): never re-arm a stopped watcher
+        if not self.active:
+            return
+
         # Some platforms drop the watch after changes; keep it attached
         if folder and folder not in self.file_watcher.directories():
             self.file_watcher.addPath(folder)
@@ -124,8 +179,8 @@ class ZipFolderWatcher(QObject):
 
     # Scan for new ZIP candidates
     def scan_for_new_zip_candidates(self) -> None:
-        # Return if folder is missing
-        if self.folder is None or not self.folder.exists():
+        # Return if the watcher is stopped or the folder is missing
+        if not self.active or self.folder is None or not self.folder.exists():
             return
 
         # Current time
@@ -135,6 +190,17 @@ class ZipFolderWatcher(QObject):
         for zip_path in iter_zip_files(self.folder):
             # Get resolved path key
             path_key = str(zip_path.resolve())
+
+            # A previously failed file becomes a candidate again once it changes
+            if path_key in self.failed_files:
+                try:
+                    stat = zip_path.stat()
+                except OSError:
+                    continue
+
+                if (stat.st_size, stat.st_mtime_ns) != self.failed_files[path_key]:
+                    self.failed_files.pop(path_key, None)
+                    self.known_files.discard(path_key)
 
             # Skip already known files
             if path_key in self.known_files:
@@ -174,8 +240,8 @@ class ZipFolderWatcher(QObject):
 
     # Check whether candidate ZIP files have stopped changing
     def check_candidates(self) -> None:
-        # Stop timer if nothing is pending
-        if not self.candidates:
+        # Stop timer if nothing is pending or the watcher was stopped
+        if not self.candidates or not self.active:
             self.stability_timer.stop()
             return
 
@@ -214,6 +280,13 @@ class ZipFolderWatcher(QObject):
 
             # Wait until file has remained unchanged long enough
             if now - candidate["first_seen"] < self.stable_delay_seconds:
+                continue
+
+            # A download can stall mid-write: only hand over a complete archive
+            if not is_complete_zip(zip_path):
+                if now - candidate["first_seen"] > MAX_INCOMPLETE_SECONDS:
+                    # Give up on a file that never becomes a valid archive
+                    self.candidates.pop(path_key, None)
                 continue
 
             # Mark as known

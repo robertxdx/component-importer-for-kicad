@@ -65,6 +65,20 @@ def build_backup_path(
     return backup_path
 
 
+# Build a backup path that does not already hold an earlier backup of the same file
+def make_unique_backup_path(backup_path: Path) -> Path:
+    # First candidate keeps the plain timestamped name
+    candidate = backup_path
+    counter = 2
+
+    # Adding a suffix preserves every earlier backup instead of overwriting it
+    while candidate.exists():
+        candidate = backup_path.with_name(f"{backup_path.stem}_{counter}{backup_path.suffix}")
+        counter += 1
+
+    return candidate
+
+
 # Backup one file if it exists
 def backup_file_if_exists(
     project_root: str | Path,
@@ -87,6 +101,11 @@ def backup_file_if_exists(
 
     # Create backup parent folder
     backup_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Never overwrite an existing backup: an import backs the same file up more
+    # than once (before merge, before linking, before styling) and the first
+    # copy is the only pre-import restore point.
+    backup_path = make_unique_backup_path(backup_path)
 
     # Copy original file to backup location
     shutil.copy2(target_file, backup_path)

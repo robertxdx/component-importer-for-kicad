@@ -18,14 +18,6 @@ The app registers the library in KiCad, assigns the downloaded footprint to the 
   >
 </p>
 
-## Video tutorial
-
-https://github.com/user-attachments/assets/145419ac-1a04-4d67-912a-8bb39b6a912d
-
-[Watch on YouTube](https://youtu.be/2tq45QJSYEA)
-
-Music by Sam Day, [BABY (NCS Release)](https://ncs.io/baby), provided by NoCopyrightSounds.
-
 [Download for Windows](https://github.com/robertxdx/component-importer-for-kicad/releases/latest/download/KiCadComponentImporter_Setup.exe) ·
 [Download for Linux](https://github.com/robertxdx/component-importer-for-kicad/releases/latest/download/KiCadComponentImporter-linux-x86_64.tar.gz) ·
 [Installation guide](docs/INSTALL.md) ·
@@ -98,7 +90,8 @@ The external library folder contains the actual component files. The KiCad globa
 - Repair 3D-model paths inside footprints
 - Apply optional KiCad-style symbol formatting
 - Detect and skip components already in a library
-- Search multiple electronic component providers
+- Look up LCSC parts, stock, price breaks and datasheets without an API key
+- Download a KiCad ZIP from EasyEDA directly into the selected watch folder
 - Create backups before modifying library files
 - Validate symbols, footprints, models and library registration
 - Support Windows, Ubuntu-based Linux distributions and Arch Linux
@@ -194,10 +187,10 @@ Close KiCad before configuring a new library for the first time. KiCad may keep 
 Open the **Configuration** tab and set these fields.
 
 - **KiCad project root** — the folder containing the `.kicad_pro` file
-- **Downloads/watch folder** — where component ZIP files are downloaded
 - **Library name** — the project symbol and footprint library name
+- **Downloads / watch folder** (in the **Automation** card) — where your component ZIP files are saved; new ZIPs landing there are imported automatically
 
-Check **Automatically import new ZIP files from watched folder**, then click **Save Configuration**.
+Check **Automatically import new ZIP files**. Configuration changes are saved automatically — there is no Save button to press.
 
 To also create or reuse a global library, enable the global-library option and configure:
 
@@ -243,22 +236,31 @@ searching works and the available CLI flags.
 
 Minimize the app to keep watching in the background when a system tray is available. Enable **Start automatically on login** in **Configuration** to launch the watcher when you sign in.
 
-For ZIPs already in the folder when watching starts, open the **Import ZIP** tab, select the archive, and click **Import ZIP**.
+For ZIPs already in the folder when watching starts, open the **Manual Import** tab, select the archive, and click **Import ZIP**.
 
 ## Component search
 
-The Search tab creates component-search links for:
+In **Search**, enter an LCSC number such as `C6186` for a direct lookup. No account or API key is required.
 
-- SnapMagic / SnapEDA
-- ComponentSearchEngine / SamacSys
-- Ultra Librarian
-- DigiKey
-- Mouser
-- Octopart
+Choose a category to browse or type a part number or specifications. Try `buck 3.3v` for fixed-output step-down converters, `10k ohm 0603 1%` for resistors, or `0.1 µF 0402` for capacitors. The search recognizes equivalent values such as `4k7` and `4700 ohms`. It infers specifications from descriptions, so check the datasheet before choosing a part.
 
-Search by manufacturer part number or keyword, then open one or more provider results in the default browser.
+Browse the component families or type a query directly. Sort by **Name**, **Price**, **Package** or **Stock**. Stock starts highest first and price starts lowest first. Click the arrow to reverse the order. Missing values appear last.
 
-Save the provider's KiCad ZIP to the watched folder to import it automatically.
+Manufacturer part numbers, keywords and category searches go to the public [JLCSearch index](https://github.com/tscircuit/docs/blob/main/docs/web-apis/jlcsearch-api.md). Search compares a limited set of candidates from this index. The **JLC stock** and **JLC price** columns use indexed assembly inventory and USD estimates. These can differ from LCSC. For a broader search, use **Search LCSC website**.
+
+Select a row to fetch the part's photo, stock, USD price breaks and datasheet from LCSC when available. This uses LCSC's website service, which may change or become unavailable. Verify availability and pricing on the product page before ordering.
+
+### Preview a part
+
+Selecting a result loads available EasyEDA symbol, footprint and 3D previews below the results. Click a preview to enlarge it. Scroll to zoom, drag a drawing to pan, or drag the model to rotate it. Right-drag pans the model. Multi-unit symbols have a unit selector in the enlarged view.
+
+Previews stay in memory and do not trigger imports. They show EasyEDA source drawings and model geometry. KiCad formatting, layer colors and the model's placement on the footprint can differ after conversion. If a preview is unavailable you can still try the download.
+
+### Download a KiCad component
+
+Select a part and click **Import to KiCad**. The app runs [easyeda2kicad](https://github.com/uPesy/easyeda2kicad.py) to fetch EasyEDA data by LCSC number. It saves a ZIP containing the symbol, footprint and available STEP and WRL models in **Configuration → Downloads/watch folder**. The button uses the folder selected when you clicked it. Existing downloads are preserved.
+
+With auto-import enabled, the existing watcher picks up the completed ZIP. Otherwise, select the file in **Manual Import**. If the symbol or footprint is missing, no ZIP is published. If only the 3D model is missing, the app saves the other files and displays a notice. Check the symbol pins, footprint and model alignment against the datasheet before using a new component.
 
 ## Safety and backups
 
@@ -282,6 +284,8 @@ Requirements:
 
 - Python 3.10 or newer
 - PyQt6
+- NumPy for 3D previews
+- easyeda2kicad 1.0.1 (separate AGPL-3.0 command-line tool, included with the Windows and Linux builds)
 - PyInstaller for release builds
 - Inno Setup 6 for Windows installer builds
 

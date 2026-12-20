@@ -31,6 +31,7 @@ from component_importer.app_paths import default_global_library_root
 from component_importer.app_paths import default_kicad_config_dir
 from component_importer.app_paths import gui_config_file_path
 from component_importer.library_table_updater import make_library_nickname
+from component_importer.library_table_updater import find_library_uri_in_table
 from component_importer.models import AssetType
 from component_importer.symbol_footprint_linker import find_symbol_blocks
 from component_importer.symbol_style import KICAD_DEFAULT_BODY_LINE_WIDTH_MM
@@ -51,6 +52,9 @@ CONFIG_FILE = gui_config_file_path()
 
 # Built-in ZIP stability delay used by the auto importer
 RECOMMENDED_STABLE_ZIP_DELAY_SECONDS = 4
+
+# Cap for reading a symbol library just to infer a part name (8 MiB)
+MAX_PART_NAME_BYTES = 8 * 1024 * 1024
 
 KICAD_CONFIG_NOT_DETECTED = (
     "No KiCad global library tables were found. Open KiCad's Symbol and "
@@ -141,6 +145,9 @@ class GuiConfig:
     # Older releases saved paths without recording whether they were selected manually.
     kicad_config_dir_needs_confirmation: bool = False
 
+    # Standalone UI preference, independent of KiCad symbol colors.
+    dark_mode: bool = False
+
     # Keep one user-facing library name for both symbol and footprint libraries
     def __post_init__(self) -> None:
         shared_library_name = (
@@ -152,6 +159,7 @@ class GuiConfig:
         if shared_library_name:
             shared_library_name = make_library_nickname(shared_library_name)
 
+        self.dark_mode = self.dark_mode is True
         self.library_name = shared_library_name
         self.symbol_library_name = shared_library_name
         self.footprint_library_name = shared_library_name
@@ -217,8 +225,27 @@ def config_from_dict(data: dict) -> GuiConfig:
     # Convert default config to dictionary
     default_data = asdict(default_config)
 
+    # Keep a pristine copy of the defaults for type coercion below
+    defaults = dict(default_data)
+
     # Update defaults with loaded data
     default_data.update(data)
+
+    # Hand-edited or partially synced JSON can hold the wrong type for a field
+    # (for example downloads_folder: 123). Fall back to the default value there
+    # instead of crashing later in validate_gui_config.
+    for key, default_value in defaults.items():
+        value = default_data.get(key)
+
+        if isinstance(default_value, bool):
+            if not isinstance(value, bool):
+                default_data[key] = default_value
+        elif isinstance(default_value, str):
+            if not isinstance(value, str):
+                default_data[key] = default_value
+        elif isinstance(default_value, (int, float)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                default_data[key] = default_value
 
     if "kicad_config_dir_needs_confirmation" not in data:
         default_data["kicad_config_dir_needs_confirmation"] = bool(
@@ -262,7 +289,35 @@ def config_from_dict(data: dict) -> GuiConfig:
     }
 
     # Return config object
-    return GuiConfig(**default_data)
+    config = GuiConfig(**default_data)
+    recover_registered_global_folder(config)
+    return config
+
+
+def recover_registered_global_folder(config: GuiConfig) -> None:
+    """Recover a legacy relative folder only when both KiCad tables identify it."""
+    relative = Path(config.global_library_root).expanduser()
+    if (not config.global_library_root or relative.is_absolute() or relative.anchor
+            or not relative.parts or ".." in relative.parts or config.kicad_config_dir_needs_confirmation):
+        return
+    directory = config.resolved_kicad_config_dir
+    if not directory or not Path(directory).is_absolute():
+        return
+    name = config.global_library_name
+    try:
+        tables = Path(directory)
+        fp = Path(find_library_uri_in_table(tables / "fp-lib-table", name) or "")
+        sym = Path(find_library_uri_in_table(tables / "sym-lib-table", name) or "")
+        root = fp.parent.parent
+        if (not fp.is_absolute() or not sym.is_absolute()
+                or fp != root / "Footprints" / f"{name}.pretty"
+                or Path(*root.parts[-len(relative.parts):]) != relative
+                or not sym.is_relative_to(root / "Symbols")
+                or sym.name != f"{name}.kicad_sym" or not fp.is_dir() or not sym.is_file()):
+            return
+        config.global_library_root = str(root)
+    except (OSError, ValueError):
+        return
 
 
 # Infer the new preset from older line/fill style fields
@@ -290,6 +345,11 @@ def infer_symbol_style_preset(data: dict) -> str:
     return "custom"
 
 
+# Raised when the config file exists but cannot be read (locked, permissions)
+class ConfigReadError(Exception):
+    pass
+
+
 # Load GUI config from disk
 def load_gui_config(config_path: str | Path = CONFIG_FILE) -> GuiConfig:
     # Convert config path to Path object
@@ -299,10 +359,25 @@ def load_gui_config(config_path: str | Path = CONFIG_FILE) -> GuiConfig:
     if not config_path.exists():
         return GuiConfig()
 
-    # Read config file, falling back to defaults if it is damaged
+    # A read failure is NOT corruption: raise so callers never overwrite the
+    # user's real config with defaults after a transient lock or permission error.
     try:
-        data = json.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        config_text = config_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ConfigReadError(f"Could not read configuration file: {config_path} ({exc})") from exc
+
+    # Fall back to defaults for a damaged file, but keep a copy of the damaged text
+    try:
+        data = json.loads(config_text)
+    except json.JSONDecodeError:
+        damaged_copy = config_path.with_name(f"{config_path.name}.damaged")
+
+        try:
+            if not damaged_copy.exists():
+                damaged_copy.write_text(config_text, encoding="utf-8")
+        except OSError:
+            pass
+
         return GuiConfig()
 
     # Ignore invalid top-level config shapes
@@ -407,7 +482,13 @@ def infer_part_name_from_zip_symbols(zip_path: str | Path) -> str:
                     continue
 
                 with zf.open(asset.original_path.as_posix()) as src:
-                    content = src.read().decode("utf-8", errors="ignore")
+                    # Bound the read so a crafted ZIP cannot exhaust memory here
+                    raw_content = src.read(MAX_PART_NAME_BYTES + 1)
+
+                if len(raw_content) > MAX_PART_NAME_BYTES:
+                    continue
+
+                content = raw_content.decode("utf-8", errors="ignore")
 
                 for block in find_symbol_blocks(content):
                     symbol_name = clean_config_text(block.get("name", ""))
@@ -520,6 +601,8 @@ def validate_gui_config(config: GuiConfig) -> list[str]:
     if config.import_to_global_library:
         if not config.global_library_root:
             errors.append("Global library folder is empty.")
+        elif not Path(config.global_library_root).expanduser().is_absolute():
+            errors.append("Choose the global library folder with Browse so its location is independent of how the app starts.")
         elif (
             Path(config.global_library_root).exists()
             and not Path(config.global_library_root).is_dir()

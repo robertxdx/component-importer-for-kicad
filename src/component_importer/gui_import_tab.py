@@ -2,9 +2,10 @@
 from PyQt6.QtWidgets import QWidget
 from PyQt6.QtWidgets import QVBoxLayout
 from PyQt6.QtWidgets import QHBoxLayout
-from PyQt6.QtWidgets import QFormLayout
+from PyQt6.QtWidgets import QListWidgetItem
+from PyQt6.QtCore import Qt
+from component_importer import gui_design as ui
 from PyQt6.QtWidgets import QLineEdit
-from PyQt6.QtWidgets import QPushButton
 from PyQt6.QtWidgets import QFileDialog
 from PyQt6.QtWidgets import QListWidget
 from PyQt6.QtWidgets import QLabel
@@ -88,53 +89,52 @@ class ImportTab(QWidget):
         if watched_directories:
             self.downloads_watcher.removePaths(watched_directories)
 
-        folder = Path(self.config.downloads_folder)
+        folder_text = (self.config.downloads_folder or "").strip()
 
-        if folder.exists():
+        # Path("") is the current working directory: never watch it by accident
+        if not folder_text:
+            return
+
+        folder = Path(folder_text)
+
+        if folder.is_dir():
             self.downloads_watcher.addPath(str(folder))
 
     # Build UI
     def build_ui(self) -> None:
-        # Main layout
-        main_layout = QVBoxLayout(self)
-
-        # Help label
-        help_label = QLabel(
-            "Manual import uses the configured project root and shared libraries. "
-            "The ZIP can be imported while KiCad is open. If KiCad caches a dialog, close and reopen only that dialog."
+        main_layout = ui.page(
+            self, "Manual Import", "Add a component to your configured libraries while KiCad is open."
         )
-        help_label.setWordWrap(True)
-
-        # Form layout
-        form_layout = QFormLayout()
-
-        # ZIP row
+        source, controls = ui.card("Component ZIP", "archive")
         self.zip_path_edit = QLineEdit()
-        self.zip_path_button = QPushButton("Browse")
-
+        self.zip_path_edit.setPlaceholderText("Choose a ZIP file or select a recent download below")
+        self.zip_path_button = ui.button("Browse", "folder")
+        self.import_button = ui.button("Import ZIP", "download", "primary")
         zip_row = QHBoxLayout()
-        zip_row.addWidget(self.zip_path_edit)
+        zip_row.addWidget(self.zip_path_edit, 1)
         zip_row.addWidget(self.zip_path_button)
+        zip_row.addWidget(self.import_button)
+        controls.addLayout(zip_row)
+        main_layout.addWidget(source)
 
-        # Add rows
-        form_layout.addRow("Component ZIP:", zip_row)
-
-        # Button row
-        button_row = QHBoxLayout()
-        self.import_button = QPushButton("Import ZIP")
-
-        button_row.addWidget(self.import_button)
-        button_row.addStretch()
-
-        # ZIP list
+        refresh = ui.button("Refresh", "refresh", "link")
+        refresh.clicked.connect(lambda: self.refresh_downloads())
+        recent, downloads = ui.card("Recent downloads", "folder", refresh)
+        self.folder_label = ui.PathLabel()
+        downloads.addWidget(self.folder_label)
         self.downloads_list = QListWidget()
-
-        # Add widgets
-        main_layout.addWidget(help_label)
-        main_layout.addLayout(form_layout)
-        main_layout.addLayout(button_row)
-        main_layout.addWidget(QLabel("Latest ZIP files in watch/downloads folder:"))
-        main_layout.addWidget(self.downloads_list)
+        downloads.addWidget(self.downloads_list, 1)
+        self.empty_state = QWidget()
+        empty = QVBoxLayout(self.empty_state)
+        empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        mark = QLabel()
+        mark.setPixmap(ui.icon("archive", "#6086b4", "#edf4fc").pixmap(54, 54))
+        self.empty_title = ui.label("", "sectionTitle")
+        self.empty_hint = ui.label("", "muted")
+        for widget in (mark, self.empty_title, self.empty_hint):
+            empty.addWidget(widget, 0, Qt.AlignmentFlag.AlignCenter)
+        downloads.addWidget(self.empty_state, 1)
+        main_layout.addWidget(recent, 1)
 
         # Connect signals
         self.zip_path_button.clicked.connect(self.browse_zip)
@@ -166,10 +166,19 @@ class ImportTab(QWidget):
     # Get latest ZIP files from configured downloads folder
     def get_latest_download_zips(self, show_log: bool) -> list[Path] | None:
         # Get downloads folder
-        folder = Path(self.config.downloads_folder)
+        folder_text = (self.config.downloads_folder or "").strip()
+
+        # Path("") is the current working directory: treat it as not configured
+        if not folder_text:
+            if show_log:
+                self.logMessage.emit("No downloads folder is configured.")
+
+            return None
+
+        folder = Path(folder_text)
 
         # Validate folder
-        if not folder.exists():
+        if not folder.is_dir():
             if show_log:
                 self.logMessage.emit(f"Downloads folder does not exist: {folder}")
 
@@ -215,7 +224,9 @@ class ImportTab(QWidget):
 
             # Fill list
             for zip_file in self.zip_files:
-                self.downloads_list.addItem(str(zip_file))
+                item = QListWidgetItem(ui.icon("archive"), zip_file.name)
+                item.setToolTip(str(zip_file))
+                self.downloads_list.addItem(item)
 
             # Restore selection if that ZIP is still listed
             if selected_path is None:
@@ -233,9 +244,17 @@ class ImportTab(QWidget):
         # Get latest ZIP files
         zip_files = self.get_latest_download_zips(show_log=show_log)
 
-        # Stop if folder was invalid
+        folder = self.config.downloads_folder
+        self.folder_label.set_value(folder)
+        self.empty_state.setVisible(not zip_files)
+        self.downloads_list.setVisible(bool(zip_files))
         if zip_files is None:
+            self.empty_title.setText("Downloads folder unavailable")
+            self.empty_hint.setText("Choose a downloads folder in Configuration or browse for a ZIP above.")
+            self.populate_downloads_list([])
             return
+        self.empty_title.setText("No ZIP files yet")
+        self.empty_hint.setText("New downloads will appear here. You can also browse for a ZIP above.")
 
         # Avoid repainting the list when nothing changed
         old_paths = [str(zip_file) for zip_file in self.zip_files]

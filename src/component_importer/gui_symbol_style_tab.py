@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 # Import Qt core helpers
 from PyQt6.QtCore import QPointF
 from PyQt6.QtCore import QRectF
@@ -12,6 +14,7 @@ from PyQt6.QtGui import QPainter
 from PyQt6.QtGui import QPen
 
 # Import widgets
+from component_importer import gui_design as ui
 from PyQt6.QtWidgets import QCheckBox
 from PyQt6.QtWidgets import QColorDialog
 from PyQt6.QtWidgets import QComboBox
@@ -50,7 +53,7 @@ class SymbolPreview(QWidget):
         super().__init__()
 
         self.config = config
-        self.setMinimumSize(460, 340)
+        self.setMinimumSize(300, 240)
         self.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Expanding,
@@ -69,23 +72,41 @@ class SymbolPreview(QWidget):
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-            canvas = QRectF(self.rect()).adjusted(14, 14, -14, -14)
-            painter.fillRect(canvas, QColor("#ffffff"))
-            painter.setPen(QPen(QColor("#d0d0d0"), 1))
+            canvas = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+            dark = self.palette().window().color().lightness() < 128
+            painter.setBrush(QColor("#101b2c" if dark else "#fbfdff"))
+            painter.setPen(QPen(QColor("#324966" if dark else "#dce6f3"), 1))
             painter.drawRoundedRect(canvas, 8, 8)
+            painter.setPen(QPen(QColor("#364963" if dark else "#ccd9ea"), 1.6))
+            painter.drawPoints([
+                QPointF(x, y)
+                for x in range(12, self.width() - 6, 18)
+                for y in range(12, self.height() - 6, 18)
+            ])
+            content = canvas.adjusted(20, 20, -20, -20)
+            scale = min(content.width() / 30.0, content.height() / 27.0)
+            center = content.center() + QPointF(0, scale * 2.6)
 
-            content = canvas.adjusted(34, 30, -34, -30)
-            center = content.center()
-            scale = min(content.width() / 40.0, content.height() / 30.0)
+            # "Use default colors" means KiCad writes theme-adaptive default colors,
+            # so the preview must show those defaults, not the custom pickers.
+            use_default_colors = bool(getattr(self.config, "symbol_use_default_colors", False))
 
-            line_color = QColor(normalize_hex_color(self.config.symbol_line_color))
+            if use_default_colors:
+                line_color = QColor(KICAD_DEFAULT_BODY_COLOR)
+            else:
+                line_color = QColor(normalize_hex_color(self.config.symbol_line_color))
+
             line_width = max(1.0, self.config.symbol_line_width_mm * scale)
             line_pen = QPen(line_color, line_width)
             line_pen.setCapStyle(Qt.PenCapStyle.FlatCap)
             line_pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
             painter.setPen(line_pen)
 
-            fill_mode = normalize_fill_mode(self.config.symbol_fill_mode)
+            fill_mode = (
+                KICAD_DEFAULT_FILL_MODE
+                if use_default_colors
+                else normalize_fill_mode(self.config.symbol_fill_mode)
+            )
             body = QRectF(
                 self.point(center, scale, self.BODY_LEFT_X, self.BODY_TOP_Y),
                 self.point(center, scale, self.BODY_RIGHT_X, self.BODY_BOTTOM_Y),
@@ -104,12 +125,13 @@ class SymbolPreview(QWidget):
                 painter=painter,
                 center=center,
                 scale=scale,
+                dark=dark,
             )
             self.draw_symbol_text(
                 painter=painter,
                 center=center,
                 scale=scale,
-                fill_mode=fill_mode,
+                dark=dark,
             )
         finally:
             painter.end()
@@ -124,9 +146,10 @@ class SymbolPreview(QWidget):
         painter: QPainter,
         center: QPointF,
         scale: float,
+        dark: bool,
     ) -> None:
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        pin_line_color = QColor(KICAD_DEFAULT_PIN_NUMBER_COLOR)
+        pin_line_color = QColor("#ff8c91" if dark else KICAD_DEFAULT_PIN_NUMBER_COLOR)
         pin_pen = QPen(pin_line_color, max(1.0, 0.127 * scale))
         pin_pen.setCapStyle(Qt.PenCapStyle.FlatCap)
         painter.setPen(pin_pen)
@@ -150,7 +173,7 @@ class SymbolPreview(QWidget):
         pin_number_y_offset = 0.56
 
         pin_name_color = QColor(KICAD_DEFAULT_TEXT_COLOR)
-        pin_number_color = QColor(KICAD_DEFAULT_PIN_NUMBER_COLOR)
+        pin_number_color = pin_line_color
 
         for y, left_name, left_number, right_name, right_number in pin_rows:
             painter.drawLine(
@@ -251,11 +274,11 @@ class SymbolPreview(QWidget):
         painter: QPainter,
         center: QPointF,
         scale: float,
-        fill_mode: str,
+        dark: bool,
     ) -> None:
         painter.save()
 
-        text_color = QColor(KICAD_DEFAULT_TEXT_COLOR)
+        text_color = QColor("#77e2d4" if dark else KICAD_DEFAULT_TEXT_COLOR)
 
         font = QFont()
         font.setPixelSize(max(12, int(self.config.symbol_font_size_mm * scale * 0.9)))
@@ -319,19 +342,18 @@ class SymbolStyleTab(QWidget):
 
     # Build UI
     def build_ui(self) -> None:
-        main_layout = QHBoxLayout(self)
-        main_layout.setContentsMargins(18, 18, 18, 18)
-        main_layout.setSpacing(18)
-
-        controls_widget = QWidget()
-        controls_widget.setMaximumWidth(520)
-        controls_layout = QVBoxLayout(controls_widget)
-        controls_layout.setContentsMargins(0, 0, 0, 0)
-
-        form_layout = QFormLayout()
-        form_layout.setFieldGrowthPolicy(
-            QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow
+        main_layout = ui.page(
+            self, "Symbol Style", "Set the appearance of imported symbols. Changes save automatically."
         )
+        columns = QHBoxLayout()
+        columns.setSpacing(16)
+        main_layout.addLayout(columns, 1)
+        controls_widget, controls_layout = ui.card("Formatting", "style")
+        form_layout = QFormLayout()
+        form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form_layout.setVerticalSpacing(12)
+        form_layout.setHorizontalSpacing(22)
+        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
         self.apply_formatting_checkbox = QCheckBox("Apply formatting")
 
@@ -367,28 +389,24 @@ class SymbolStyleTab(QWidget):
             self.symbol_font_size_spin,
         ]
 
-        self.symbol_line_color_label = QLabel("Body line color:")
-        self.symbol_fill_color_label = QLabel("Body fill color:")
+        self.symbol_line_color_label = QLabel("Body line color")
+        self.symbol_fill_color_label = QLabel("Body fill color")
 
-        form_layout.addRow("", self.apply_formatting_checkbox)
-        form_layout.addRow("Preset:", self.symbol_style_preset_combo)
-        form_layout.addRow("Body line width:", self.symbol_line_width_spin)
-        form_layout.addRow("Text size:", self.symbol_font_size_spin)
-        form_layout.addRow("", self.use_default_colors_checkbox)
+        controls_layout.addWidget(self.apply_formatting_checkbox)
+        form_layout.addRow("Preset", self.symbol_style_preset_combo)
+        form_layout.addRow("Body line width", self.symbol_line_width_spin)
+        form_layout.addRow("Text size", self.symbol_font_size_spin)
+        form_layout.addRow(self.use_default_colors_checkbox)
         form_layout.addRow(self.symbol_line_color_label, self.symbol_line_color_button)
         form_layout.addRow(self.symbol_fill_color_label, self.symbol_fill_color_button)
-
         controls_layout.addLayout(form_layout)
         controls_layout.addStretch()
 
-        preview_column = QVBoxLayout()
-        preview_label = QLabel("Preview")
+        preview, drawing = ui.card("Live preview", "preview")
         self.preview = SymbolPreview(self.config)
-        preview_column.addWidget(preview_label)
-        preview_column.addWidget(self.preview)
-
-        main_layout.addWidget(controls_widget)
-        main_layout.addLayout(preview_column, 1)
+        drawing.addWidget(self.preview, 1)
+        columns.addWidget(controls_widget, 1)
+        columns.addWidget(preview, 2)
 
         self.symbol_line_color_button.clicked.connect(self.choose_symbol_line_color)
         self.symbol_fill_color_button.clicked.connect(self.choose_symbol_fill_color)
@@ -496,18 +514,7 @@ class SymbolStyleTab(QWidget):
     # Set line color button state
     def set_symbol_line_color(self, color: str) -> None:
         self.symbol_line_color = normalize_hex_color(color)
-        text_color = "#ffffff" if self.symbol_color_is_dark(self.symbol_line_color) else "#000000"
-        self.symbol_line_color_button.setText(self.symbol_line_color)
-        self.symbol_line_color_button.setStyleSheet(
-            "QPushButton { "
-            f"background-color: {self.symbol_line_color}; "
-            f"color: {text_color}; "
-            "} "
-            "QPushButton:disabled { "
-            "background-color: #d4d4d4; "
-            "color: #8a8a8a; "
-            "}"
-        )
+        self.apply_color_button_style(self.symbol_line_color_button, self.symbol_line_color)
 
     # Set fill color button state
     def set_symbol_fill_color(self, color: str) -> None:
@@ -515,25 +522,14 @@ class SymbolStyleTab(QWidget):
             color,
             fallback=KICAD_DEFAULT_FILL_COLOR,
         )
-        text_color = "#ffffff" if self.symbol_color_is_dark(self.symbol_fill_color) else "#000000"
-        self.symbol_fill_color_button.setText(self.symbol_fill_color)
-        self.symbol_fill_color_button.setStyleSheet(
-            "QPushButton { "
-            f"background-color: {self.symbol_fill_color}; "
-            f"color: {text_color}; "
-            "} "
-            "QPushButton:disabled { "
-            "background-color: #d4d4d4; "
-            "color: #8a8a8a; "
-            "}"
-        )
+        self.apply_color_button_style(self.symbol_fill_color_button, self.symbol_fill_color)
 
     # Apply a swatch-like style to a color button
     def apply_color_button_style(self, button: QPushButton, color: str) -> None:
         text_color = "#ffffff" if self.symbol_color_is_dark(color) else "#000000"
         button.setText(color)
         button.setStyleSheet(
-            "QPushButton { "
+            "QPushButton:enabled { "
             f"background-color: {color}; "
             f"color: {text_color}; "
             "}"
@@ -603,22 +599,8 @@ class SymbolStyleTab(QWidget):
             symbol_fill_mode = KICAD_DEFAULT_FILL_MODE
             symbol_fill_color = KICAD_DEFAULT_FILL_COLOR
 
-        return GuiConfig(
-            project_root=self.config.project_root,
-            library_name=self.config.library_name,
-            symbol_library_name=self.config.symbol_library_name,
-            footprint_library_name=self.config.footprint_library_name,
-            downloads_folder=self.config.downloads_folder,
-            import_to_global_library=self.config.import_to_global_library,
-            global_library_root=self.config.global_library_root,
-            global_library_name=self.config.global_library_name,
-            kicad_config_dir=self.config.kicad_config_dir,
-            kicad_config_dir_needs_confirmation=(
-                self.config.kicad_config_dir_needs_confirmation
-            ),
-            create_backups=True,
-            auto_import_enabled=self.config.auto_import_enabled,
-            start_with_windows=self.config.start_with_windows,
+        return replace(
+            self.config,
             symbol_style_enabled=self.apply_formatting_checkbox.isChecked(),
             symbol_style_preset=preset,
             symbol_line_width_mm=self.symbol_line_width_spin.value(),

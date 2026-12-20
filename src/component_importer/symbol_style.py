@@ -14,6 +14,10 @@ import math
 from component_importer.symbol_footprint_linker import find_list_blocks_at_depth
 from component_importer.symbol_footprint_linker import find_matching_paren
 from component_importer.symbol_footprint_linker import find_symbol_blocks
+
+# Import byte-preserving read and atomic write helpers
+from component_importer.file_io import read_text_preserve
+from component_importer.file_io import write_text_atomic
 from component_importer.symbol_footprint_linker import is_escaped
 from component_importer.symbol_footprint_linker import remove_blocks_from_text
 from component_importer.symbol_footprint_linker import starts_with_list_name
@@ -1202,7 +1206,7 @@ def apply_symbol_style_to_symbol_file(
             "style": None,
         }
 
-    content = symbol_library_path.read_text(encoding="utf-8", errors="ignore")
+    content = read_text_preserve(symbol_library_path)
     updated_content, styled_symbol_names = apply_symbol_style_to_library_content(
         symbol_library_content=content,
         symbol_style=style,
@@ -1211,7 +1215,7 @@ def apply_symbol_style_to_symbol_file(
     updated = updated_content != content
 
     if updated:
-        symbol_library_path.write_text(updated_content, encoding="utf-8")
+        write_text_atomic(symbol_library_path, updated_content)
 
     return {
         "symbol_library": str(symbol_library_path),
