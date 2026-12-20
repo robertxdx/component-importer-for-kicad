@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 from PyQt6.QtCore import Qt
 from PyQt6.QtNetwork import QNetworkReply
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from component_importer.bom_io import export_bom_csv, read_bom_csv
 from component_importer.component_query import normalize_package, parse_query, specifications
@@ -257,7 +257,7 @@ class SearchTabTests(unittest.TestCase):
         self.assertEqual(self.tab.query_edit.text(), "Resistors")
         self.assertEqual(self.tab.query.category, "Resistors")
         self.assertEqual([self.tab.order.itemText(i) for i in range(self.tab.order.count())],
-                         ["Name", "Price", "Package", "Stock", "JLC tier"])
+                         ["Name", "Price", "Package", "Stock"])
         self.assertIn("3 matches", self.tab.count.text())
         self.tab.sort_column(6)
         self.assertEqual(self.tab.table.item(0, 1).text(), "C2")
@@ -309,6 +309,12 @@ class SearchTabTests(unittest.TestCase):
         ]})
         self.assertEqual(self.tab.table.rowCount(), 3)
 
+        self.tab.sort_column(3)
+        self.assertEqual(self.tab.sort_field(), "tier_rank")
+        self.assertEqual(self.tab.table.item(0, 3).text(), "Preferred")
+        self.tab.sort_column(3)
+        self.assertEqual(self.tab.table.item(0, 3).text(), "Basic")
+
         self.tab.basic_filter.setChecked(True)
         self.assertEqual(self.tab.table.rowCount(), 2)
         self.assertIn("2 shown of 3", self.tab.count.text())
@@ -320,6 +326,44 @@ class SearchTabTests(unittest.TestCase):
         self.tab.basic_filter.setChecked(False)
         self.tab.stock_filter.setChecked(False)
         self.assertEqual(self.tab.table.rowCount(), 3)
+
+    def test_no_assembly_matches_cancels_pending_details(self):
+        self.tab.try_example("regulator")
+        self.finish(self.tab.pending, {"components": [
+            {"lcsc": 1, "mfr": "A", "stock": 0, "description": "LDO Fixed"},
+        ]})
+        self.tab.stock_filter.setChecked(True)
+        self.assertEqual(self.tab.table.rowCount(), 0)
+        self.assertFalse(self.tab.details_timer.isActive())
+        self.assertIn("JLC assembly", self.tab.description.text())
+        self.tab.stock_filter.setChecked(False)
+        self.assertEqual(self.tab.selected.code, "C1")
+
+    def test_clear_returns_to_recent_queries_and_cancels_lookup(self):
+        self.tab.try_example("regulator")
+        self.finish(self.tab.pending, INDEX)
+        self.tab.query_edit.clear()
+        self.assertTrue(self.tab.results.isHidden())
+        self.assertFalse(self.tab.recent.isHidden())
+        self.assertFalse(self.tab.details_timer.isActive())
+        self.assertIsNone(self.tab.selected)
+        self.tab.recent_row.itemAt(1).widget().click()
+        self.assertEqual(self.tab.query_edit.text(), "regulator")
+        self.assertIsNotNone(self.tab.pending)
+
+    def test_empty_lists_keep_their_own_actions(self):
+        self.tab.favorites_button.click()
+        self.assertTrue(self.tab.favorites_button.isChecked())
+        self.assertTrue(self.tab.query_bar.isHidden())
+        self.assertTrue(self.tab.suggestions.isHidden())
+        self.assertFalse(self.tab.empty_action.isHidden())
+        self.tab.bom_button.click()
+        self.assertFalse(self.tab.bom_bar.isHidden())
+        self.assertTrue(self.tab.suggestions.isHidden())
+        self.tab.empty_action.click()
+        self.assertTrue(self.tab.search_view_button.isChecked())
+        self.assertFalse(self.tab.query_bar.isHidden())
+        self.assertFalse(self.tab.suggestions.isHidden())
 
     def test_typing_does_not_search_until_enter_or_the_button(self):
         self.tab.try_example("regulator")
@@ -466,6 +510,7 @@ class BomTests(unittest.TestCase):
 
         self.assertEqual(self.tab.table.rowCount(), 2)
         self.assertEqual(self.tab.count.text(), "BOM  ·  2 parts  ·  5 pcs")
+        self.assertFalse(self.tab.table.isColumnHidden(3))
         self.assertFalse(self.tab.bom_bar.isHidden())
         self.assertEqual(self.tab.table.item(0, 0).checkState(), Qt.CheckState.Checked)
 
@@ -630,6 +675,48 @@ class BomTests(unittest.TestCase):
         self.assertEqual(self.tab.download_button.text(), "Import selected to KiCad")
         self.assertTrue(self.tab.download_button.isEnabled())
 
+    def test_bulk_remove_favorites_preserves_unchecked_parts_and_bom(self):
+        self.add_part(quantity=4)
+        self.tab.favorite_button.click()
+        for code in ("C999", "C888"):
+            self.tab.try_example(code)
+            self.finish(self.tab.pending, self.product_for(code, [(1, 0.5)]))
+            self.tab.favorite_button.click()
+        self.tab.favorites_button.click()
+        saved_bom = self.store.load_bom()
+        keep = next(i for i in range(3) if self.tab.table.item(i, 1).text() == "C888")
+        self.tab.table.item(keep, 0).setCheckState(Qt.CheckState.Unchecked)
+        with patch.object(QMessageBox, "question", side_effect=[
+                QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Yes]) as confirm:
+            self.tab.favorites_remove_button.click()
+            self.assertIn("2 selected parts", confirm.call_args.args[2])
+            self.assertEqual(len(self.store.load_favorites()), 3)
+            self.tab.favorites_remove_button.click()
+        self.assertEqual(set(self.store.load_favorites()), {"C888"})
+        self.assertEqual(self.tab.table.rowCount(), 1)
+        self.assertEqual(self.tab.table.item(0, 1).text(), "C888")
+        self.assertFalse(self.tab.favorites_remove_button.isEnabled())
+        self.assertEqual(self.store.load_bom(), saved_bom)
+        self.assertEqual(self.tab.bom, saved_bom)
+
+    def test_remove_all_favorites_keeps_empty_view(self):
+        self.add_part()
+        self.tab.favorite_button.click()
+        self.tab.favorites_button.click()
+        self.tab.favorites_select_all.setChecked(False)
+        self.assertFalse(self.tab.favorites_remove_button.isEnabled())
+        self.tab.favorites_select_all.setChecked(True)
+        self.assertTrue(self.tab.favorites_remove_button.isEnabled())
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.tab.favorites_remove_button.click()
+        self.assertEqual(self.store.load_favorites(), {})
+        self.assertEqual(self.tab.view, "favorites")
+        self.assertEqual(self.tab.table.rowCount(), 0)
+        self.assertEqual(self.tab.favorites_button.text(), "Favorites (0)")
+        self.assertTrue(self.tab.favorites_bar.isHidden())
+        self.assertFalse(self.tab.empty.isHidden())
+        self.assertFalse(self.tab.refresh_queue)
+
     def test_favorites_import_selected_downloads_only_ticked(self):
         self.add_part(quantity=1)
         self.tab.favorite_button.click()  # C6186 is now pinned
@@ -716,34 +803,39 @@ class BomTests(unittest.TestCase):
         self.open_bom()
 
         self.assertEqual(self.tab.table.item(0, 6).text(), "$0.2032")
-        self.assertEqual(self.tab.bom_total_label.text(), "Total BOM cost  ≈  $1.02")
+        self.assertEqual(self.tab.bom_total_label.text(), "≈ $1.02")
         self.assertEqual(self.store.load_bom()["C6186"].prices,
                          [(5, 0.2032), (50, 0.1574)])
 
         # Crossing the 50+ break lowers the unit price and the total
         self.tab.table.cellWidget(0, 3).setValue(60)
         self.assertEqual(self.tab.table.item(0, 6).text(), "$0.1574")
-        self.assertEqual(self.tab.bom_total_label.text(), "Total BOM cost  ≈  $9.44")
+        self.assertEqual(self.tab.bom_total_label.text(), "≈ $9.44")
 
         # A quantity below the first break uses the first break
         self.tab.table.cellWidget(0, 3).setValue(2)
         self.assertEqual(self.tab.table.item(0, 6).text(), "$0.2032")
-        self.assertEqual(self.tab.bom_total_label.text(), "Total BOM cost  ≈  $0.41")
+        self.assertEqual(self.tab.bom_total_label.text(), "≈ $0.41")
 
     def test_bom_total_counts_only_priced_lines_and_ignores_ticks(self):
         self.add_two_from_index()
         self.open_bom()
-        self.assertEqual(self.tab.bom_total_label.text(), "Total BOM cost  ≈  $0.00  (2 unpriced)")
+        self.assertEqual(self.tab.bom_total_label.text(), "—")
+        self.assertEqual(self.tab.bom_unpriced.text(), "2 unpriced")
+        self.assertFalse(self.tab.bom_unpriced.isHidden())
         codes = [self.tab.table.item(row, 1).text() for row in range(2)]
 
         self.finish(self.tab.pending, self.product_for(codes[0], [(1, 0.5)]))
+        self.assertEqual(self.tab.bom_total_label.text(), "≈ $1.00")
+        self.assertEqual(self.tab.bom_unpriced.text(), "1 unpriced")
         self.finish(self.tab.pending, self.product_for(codes[1], [(1, 0.25)]))
 
         # 2 pcs × 0.50 + 3 pcs × 0.25
-        self.assertEqual(self.tab.bom_total_label.text(), "Total BOM cost  ≈  $1.75")
+        self.assertEqual(self.tab.bom_total_label.text(), "≈ $1.75")
+        self.assertTrue(self.tab.bom_unpriced.isHidden())
 
         self.tab.bom_select_all.setChecked(False)
-        self.assertEqual(self.tab.bom_total_label.text(), "Total BOM cost  ≈  $1.75")
+        self.assertEqual(self.tab.bom_total_label.text(), "≈ $1.75")
         self.assertEqual(self.tab.bom_delete_button.isEnabled(), False)
 
     def test_primary_button_follows_bom_ticks(self):

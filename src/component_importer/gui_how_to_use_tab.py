@@ -48,12 +48,12 @@ class HowToUseTab(QWidget):
 
             <h2><a name="search"></a>Find a part on LCSC</h2>
             <p>
-              In <b>Search</b>, enter an LCSC number such as <code>C6186</code>
+              In <b>Search</b>, choose <b>Catalog</b> and enter an LCSC number such as <code>C6186</code>
               for a direct lookup, or try
               <code>buck 3.3v</code> for fixed-output converters and
               <code>10k ohm 0603</code> for resistors. No API key is required.
-              Press Enter or the <b>Search</b> button to run a query, and recent
-              searches are offered again in the search box.
+              Press Enter or click <b>Search</b>. Clear the box to see example
+              searches and run a recent query again.
             </p>
             <p>
               Specifications accept ranges: <code>100nF 16V+ 0402</code>,
@@ -63,13 +63,14 @@ class HowToUseTab(QWidget):
             </p>
             <p>
               The <b>JLC tier</b> column marks parts JLCPCB assembles as
-              <b>Basic</b> or <b>Preferred</b>. Tick <b>Basic / Preferred</b>
-              or <b>In JLC stock</b> above the table to hide everything else;
-              the count shows how many parts were hidden.
+              <b>Basic</b> or <b>Preferred</b>. Open <b>JLC assembly</b> to
+              show only <b>Basic / Preferred</b> parts or parts <b>In JLC stock</b>.
+              The count shows how many matches remain.
             </p>
             <p>
-              Use <b>Sort by</b> to order matches by name, price, package,
-              stock or tier. Click the arrow to reverse the order.
+              Use <b>Sort by</b> to order matches by name, price, package or
+              stock. Click the <b>JLC tier</b> heading to sort by tier.
+              Use the arrow to reverse the order.
             </p>
             <p>
               Click <b>JLC stock</b> for highest stock first or <b>JLC price</b>
@@ -77,29 +78,30 @@ class HowToUseTab(QWidget):
               These estimates come from JLCSearch,
               which covers part of the catalog. Select a row to see LCSC stock,
               quantity pricing and the datasheet. Check the specifications there.
-              If a part is missing, use <b>Search LCSC website</b>.
+              If a part is missing, use <b>LCSC website</b>.
             </p>
             <p>
               Press <b>Add to favorites</b> in the details panel to pin a part.
               Pinned parts get a star in results, and the <b>Favorites</b> tab
-              under the search box lists them with their current LCSC stock and
+              lists them with their current LCSC stock and
               starting price, refreshed from LCSC each time you open it. Each
               pinned part has a tick box and <b>Select all</b> ticks them all;
               the blue <b>Import selected to KiCad</b> button imports the ticked
-              parts and is disabled while nothing is ticked. The
+              parts and is disabled while nothing is ticked.
+              Click <b>Remove selected</b> and confirm to remove checked parts
+              from Favorites only. This keeps your BOM and KiCad libraries intact. The
               <b>BOM</b> column shows the BOM quantity of a pinned part and
               <b>Remove from BOM</b> takes it out of the BOM.
             </p>
             <p>
-              The <b>Search</b>, <b>Favorites</b> and <b>BOM</b> tabs under the
-              search box switch views; returning to <b>Search</b> runs the last
-              query again.
+              Switch between <b>Catalog</b>, <b>Favorites</b> and <b>BOM</b>
+              at the top of the page. Returning to <b>Catalog</b> runs the last query again.
             </p>
             <p>
               To build a bill of materials, type the quantity next to
               <b>Add to BOM</b> in the details panel and press the button.
               The <b>BOM</b> tab lists every line with its
-              quantity, LCSC stock and starting price. Each line has a tick box
+              quantity, LCSC stock and unit price for that quantity. Each line has a tick box
               and the quantity can be edited in the table. Use <b>Select all</b>,
               <b>Delete selected</b> to remove the ticked lines, or the blue
               <b>Import selected to KiCad</b> button, which imports just the
@@ -109,9 +111,10 @@ class HowToUseTab(QWidget):
               LCSC numbers and quantities (for example a JLCPCB BOM or a file
               exported here). Your BOM is saved
               between sessions and its stock and price refresh from LCSC when
-              the view opens. A <b>Total BOM cost</b> line under the search box
-              shows the estimated total in USD, using
-              the LCSC price break for each line's quantity; the <b>Unit
+              the view opens. <b>Total BOM cost</b> above the table
+              shows the USD estimate for all priced lines, using
+              the LCSC price break for each line's quantity. A dash means no
+              prices are available yet. The <b>Unit
               price</b> column shows the price used. Changing a quantity
               updates both. Shipping, taxes and assembly are not included.
             </p>
