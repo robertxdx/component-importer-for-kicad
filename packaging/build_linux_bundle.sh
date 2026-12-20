@@ -26,7 +26,8 @@ CLI_SOURCE_DIR="${DIST_DIR}/${CLI_NAME}"
 CLI_BUNDLE_SUBDIR="cli"
 ARCHIVE_PATH="${FINAL_ARTIFACT_ROOT}/${APP_NAME}-linux-${ARCH}.tar.gz"
 
-mkdir -p "${FINAL_ARTIFACT_ROOT}" "${SPEC_DIR}"
+# version.txt is written into TEMP_ROOT before PyInstaller runs, so create it first
+mkdir -p "${TEMP_ROOT}" "${FINAL_ARTIFACT_ROOT}" "${SPEC_DIR}"
 
 cd "${ROOT}"
 
