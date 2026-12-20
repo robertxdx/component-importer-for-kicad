@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.1.11 - 2026-12-20
+
+- Switch between **Catalog**, **Favorites** and **BOM** at the top of Search. Clear the search box to revisit recent queries or try a clickable example.
+- Sort by name, price, package or stock. Click the **JLC tier** heading to sort by tier, or open **JLC assembly** for stock and tier filters.
+- On narrower screens, stock, price and editable BOM quantities stay visible. You can scroll through part details while keeping the import button in view.
+- **Total BOM cost** now highlights the estimated cost of all priced lines and flags missing prices. A dash means no prices are available yet.
+- In **Favorites**, check multiple parts and click **Remove selected**. Confirm the count to unpin them without changing your BOM or KiCad libraries.
+
+## Earlier changes through 0.1.10
+
 - Added optional simultaneous import into persistent KiCad global symbol and
   footprint libraries, including global table registration and absolute 3D
   model links.
