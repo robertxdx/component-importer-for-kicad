@@ -18,6 +18,14 @@ The app registers the library in KiCad, assigns the downloaded footprint to the 
   >
 </p>
 
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=wMEhNW2_ENw">
+    <img src="https://i.ytimg.com/vi/wMEhNW2_ENw/maxresdefault.jpg" alt="Watch the KiCad 10 tutorial on YouTube: Auto-Import Symbols, Footprints &amp; 3D Models" width="560">
+  </a>
+  <br>
+  <a href="https://www.youtube.com/watch?v=wMEhNW2_ENw"><strong>Watch the KiCad 10 tutorial on YouTube (7:36)</strong></a>
+</p>
+
 [Download for Windows](https://github.com/robertxdx/component-importer-for-kicad/releases/latest/download/KiCadComponentImporter_Setup.exe) ·
 [Download for Linux](https://github.com/robertxdx/component-importer-for-kicad/releases/latest/download/KiCadComponentImporter-linux-x86_64.tar.gz) ·
 [Installation guide](docs/INSTALL.md) ·
