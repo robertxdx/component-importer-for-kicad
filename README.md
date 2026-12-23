@@ -1,5 +1,8 @@
 # Component Importer for KiCad
 
+> [!TIP]
+> **Using KiCad 11?** Get the [Component Importer plugin for KiCad 11](https://github.com/robertxdx/component-importer-kicad-plugin-). Launch it from the KiCad toolbar to watch a folder for component ZIPs, search LCSC or import files into the open project. For KiCad 9 and 10, use the standalone app below.
+
 **Download a KiCad component ZIP to your Downloads folder and the importer automatically adds it to your KiCad library.** Enable automatic importing once in [Quick start](#quick-start), then leave the app running to watch for new downloads.
 
 The app registers the library in KiCad, assigns the downloaded footprint to the symbol, and links the 3D model to the footprint when those files are included. In KiCad, search for the part number in **Add Symbol** to place the component.
